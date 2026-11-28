@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "EmpMonitor Workforce Telemetry",
+  "version": "2.0.0",
+  "description": "Transparent, employee-consented tab switching and website domain activity monitoring for EmpMonitor.",
+  "permissions": [
+    "tabs",
+    "storage"
+  ],
+  "host_permissions": [
+    "http://localhost:5001/*"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "EmpMonitor Telemetry Status"
+  },
+  "background": {
+    "service_worker": "background.js"
+  }
+}
+

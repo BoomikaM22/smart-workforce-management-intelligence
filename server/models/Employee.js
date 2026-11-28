@@ -1,0 +1,72 @@
+const mongoose = require('mongoose');
+const bcrypt   = require('bcryptjs');
+
+const EmployeeSchema = new mongoose.Schema({
+  name:             { type: String, required: true, trim: true },
+  email:            { type: String, required: true, unique: true, lowercase: true },
+  password:         { type: String, default: 'emp123456' },
+  phone:            { type: String },
+  role:             { type: String, required: true },
+  department:       { type: String, required: true },
+  salary:           { type: Number },
+  joiningDate:      { type: Date, default: Date.now },
+
+  status: {
+    type: String,
+    enum: ['active', 'inactive', 'break', 'disabled', 'terminated'],
+    default: 'inactive',
+  },
+
+  productivityScore: { type: Number, default: 0, min: 0, max: 100 },
+  tasksAssigned:     { type: Number, default: 0 },
+  tasksDone:         { type: Number, default: 0 },
+  loginTime:         { type: String },
+  lastSeen:          { type: Date, default: Date.now },
+  totalLoginHours:      { type: Number, default: 0 },
+  totalLoggedWorkHours: { type: Number, default: 0 },
+  declarationsLogged:   { type: Number, default: 0 },
+
+  isAdmin:   { type: Boolean, default: false },
+  createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'Employee' },
+
+  // External / Dataset tracking
+  externalId:          { type: String, sparse: true, index: true },
+  teamId:              { type: String },
+  sourceDataset:       { type: String },
+  isSyntheticProfile:  { type: Boolean, default: false },
+  isSyntheticAccount:  { type: Boolean, default: false },
+  accountSource:       { type: String, default: 'INTERNAL' }, // 'INTERNAL' or 'GRYZZLY_DEMO'
+  mustChangePassword:  { type: Boolean, default: false },
+  tempPasswordExpiry:  { type: Date },
+
+  // Monitoring Consent & Verification (Condition 1 & 11)
+  monitoringConsent:   { type: Boolean, default: false },
+  monitoringConsentAt: { type: Date },
+  isEmailVerified:     { type: Boolean, default: false },
+}, { timestamps: true });
+
+// Hash password before save
+EmployeeSchema.pre('save', async function (next) {
+  if (!this.isModified('password')) return next();
+  this.password = await bcrypt.hash(this.password, 12);
+  next();
+});
+
+// Compare password (supports bcrypt hash and legacy plaintext during migration)
+EmployeeSchema.methods.matchPassword = async function (entered) {
+  if (this.password && !this.password.startsWith('$2')) {
+    return entered === this.password;
+  }
+  return bcrypt.compare(entered, this.password);
+};
+
+// Calculate productivity score
+EmployeeSchema.methods.calcProductivity = function () {
+  const taskScore  = this.tasksAssigned ? (this.tasksDone / this.tasksAssigned) * 50 : 0;
+  const hoursScore = Math.min(this.totalLoginHours / 8, 1) * 30;
+  const statusScore = this.status === 'active' ? 20 : this.status === 'break' ? 10 : 0;
+  this.productivityScore = Math.round(taskScore + hoursScore + statusScore);
+  return this.productivityScore;
+};
+
+module.exports = mongoose.model('Employee', EmployeeSchema);

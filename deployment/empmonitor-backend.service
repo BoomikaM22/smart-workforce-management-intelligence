@@ -1,0 +1,35 @@
+[Unit]
+Description=EmpMonitor Smart Workforce Management System Backend API
+After=network.target mongod.service
+Wants=mongod.service
+
+[Service]
+Type=simple
+User=nodejs
+Group=nodejs
+WorkingDirectory=/var/www/empmonitor/server
+Environment=NODE_ENV=production
+EnvironmentFile=/var/www/empmonitor/server/.env
+ExecStart=/usr/bin/node server.js
+Restart=always
+RestartSec=5s
+StandardOutput=append:/var/log/empmonitor/backend.log
+StandardError=append:/var/log/empmonitor/backend-error.log
+
+# Resource Limits
+LimitNOFILE=65536
+MemoryMax=2G
+TasksMax=infinity
+
+# Security Sandbox Hardening
+ProtectSystem=full
+ProtectHome=true
+NoNewPrivileges=true
+PrivateTmp=true
+
+# Graceful Shutdown
+KillSignal=SIGTERM
+TimeoutStopSec=15s
+
+[Install]
+WantedBy=multi-user.target

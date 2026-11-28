@@ -1,0 +1,62 @@
+import React from 'react';
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import './styles/main.css';
+
+import Sidebar         from './components/Sidebar';
+import Navbar          from './components/Navbar';
+import Login           from './pages/Login';
+import Dashboard       from './pages/Dashboard';
+import AddEmployee     from './pages/AddEmployee';
+import EmployeeList    from './pages/EmployeeList';
+import ActivityMonitor from './pages/ActivityMonitor';
+import TaskList        from './pages/TaskList';
+import Teams           from './pages/Teams';
+import Attendance      from './pages/Attendance';
+import Leave           from './pages/Leave';
+import Analytics       from './pages/Analytics';
+import Profile         from './pages/Profile';
+import WebsiteActivity from './pages/WebsiteActivity';
+
+const isAuth = () => !!localStorage.getItem('emp_token');
+
+// Protected layout wrapper
+const AppLayout = () => {
+  const location = useLocation();
+  if (!isAuth()) return <Navigate to="/login" replace />;
+
+  return (
+    <div className="app-shell">
+      <Sidebar />
+      <div className="main-area">
+        <Navbar path={location.pathname} />
+        <main className="page-content">
+          <Routes>
+            <Route path="/dashboard"        element={<Dashboard />} />
+            <Route path="/employees"        element={<EmployeeList />} />
+            <Route path="/teams"            element={<Teams />} />
+            <Route path="/tasks"            element={<TaskList />} />
+            <Route path="/activity-monitor" element={<ActivityMonitor />} />
+            <Route path="/website-activity" element={<WebsiteActivity />} />
+            <Route path="/attendance"       element={<Attendance />} />
+            <Route path="/leave"            element={<Leave />} />
+            <Route path="/analytics"        element={<Analytics />} />
+            <Route path="/profile"          element={<Profile />} />
+            <Route path="/add-employee"     element={<AddEmployee />} />
+            <Route path="*"                 element={<Navigate to="/dashboard" replace />} />
+          </Routes>
+        </main>
+      </div>
+    </div>
+  );
+};
+
+const App = () => (
+  <BrowserRouter>
+    <Routes>
+      <Route path="/login" element={<Login />} />
+      <Route path="/*"     element={<AppLayout />} />
+    </Routes>
+  </BrowserRouter>
+);
+
+export default App;

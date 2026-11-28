@@ -1,0 +1,189 @@
+const Task     = require('../models/Task');
+const Employee = require('../models/Employee');
+const mongoose = require('mongoose');
+
+exports.getAllTasks = async (req, res) => {
+  try {
+    const filter = {};
+    if (req.query.empId) filter.assignedTo = req.query.empId;
+    if (req.query.status && req.query.status !== 'all') filter.status = req.query.status;
+    if (req.query.priority && req.query.priority !== 'all') filter.priority = req.query.priority;
+    if (req.query.hasComputedMetrics !== undefined) {
+      filter.hasComputedMetrics = req.query.hasComputedMetrics === 'true';
+    }
+    if (req.query.isContainer !== undefined) {
+      filter.isContainer = req.query.isContainer === 'true';
+    }
+    if (req.query.projectId) {
+      filter.projectId = req.query.projectId;
+    }
+    if (req.query.search) {
+      const q = req.query.search.trim();
+      filter.$or = [
+        { title: { $regex: q, $options: 'i' } },
+        { externalId: { $regex: q, $options: 'i' } },
+        { projectId: { $regex: q, $options: 'i' } }
+      ];
+    }
+
+    const page = parseInt(req.query.page) || 1;
+    const limit = req.query.limit === 'all' ? 1000 : (parseInt(req.query.limit) || 50);
+    const skip = (page - 1) * limit;
+
+    const [tasks, total] = await Promise.all([
+      Task.find(filter)
+        .populate('assignedTo', 'name role department')
+        .sort('-createdAt')
+        .skip(skip)
+        .limit(limit)
+        .lean(),
+      filter.title || filter.externalId || filter.projectId || filter.status || filter.priority
+        ? Task.countDocuments(filter)
+        : Task.estimatedDocumentCount()
+    ]);
+
+    // Format tasks with computed duration variance
+    const enrichedTasks = tasks.map(t => {
+      let varianceHours = null;
+      if (t.plannedSeconds && t.elapsedSeconds) {
+        varianceHours = Number(((t.elapsedSeconds - t.plannedSeconds) / 3600).toFixed(2));
+      }
+      return {
+        ...t,
+        id: t.externalId || t._id,
+        varianceHours,
+        isDatasetTask: !!t.sourceDataset,
+        metricsStatus: t.hasComputedMetrics ? 'Computed Metrics Available' : 'Base Task (No Overlay)'
+      };
+    });
+
+    if (req.query.paginate === 'true' || req.query.page) {
+      return res.json({
+        tasks: enrichedTasks,
+        total,
+        page,
+        totalPages: Math.ceil(total / limit)
+      });
+    }
+
+    res.set('X-Total-Count', total);
+    res.set('X-Total-Pages', Math.ceil(total / limit));
+    res.json(enrichedTasks);
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+};
+
+exports.getTask = async (req, res) => {
+  try {
+    const id = req.params.id;
+    let task = null;
+
+    if (mongoose.Types.ObjectId.isValid(id)) {
+      task = await Task.findById(id).populate('assignedTo', 'name role department').lean();
+    }
+    if (!task) {
+      task = await Task.findOne({ externalId: id }).populate('assignedTo', 'name role department').lean();
+    }
+
+    if (!task) return res.status(404).json({ message: 'Task not found.' });
+
+    // Look up project info
+    const db = mongoose.connection.db;
+    let project = null;
+    if (task.projectId) {
+      project = await db.collection('projects').findOne({ externalId: task.projectId });
+    }
+
+    // Look up declaration count for this task
+    let declarationCount = 0;
+    const taskUuid = task.externalId || (task._id ? task._id.toString() : null);
+    if (taskUuid) {
+      declarationCount = await db.collection('activities').countDocuments({ taskId: taskUuid });
+    }
+
+    let varianceHours = null;
+    if (task.plannedSeconds && task.elapsedSeconds) {
+      varianceHours = Number(((task.elapsedSeconds - task.plannedSeconds) / 3600).toFixed(2));
+    }
+
+    res.json({
+      ...task,
+      project: project ? {
+        externalId: project.externalId,
+        name: project.name,
+        plannedDuration: project.plannedDuration,
+        elapsedDuration: project.elapsedDuration
+      } : null,
+      declarationCount,
+      varianceHours,
+      metricsStatus: task.hasComputedMetrics ? 'Computed Duration Metrics Overlaid' : 'Base Task Preserved'
+    });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+};
+
+exports.createTask = async (req, res) => {
+  try {
+    const task = await Task.create({ ...req.body, assignedBy: req.user._id });
+
+    // Increment employee tasksAssigned counter
+    if (task.assignedTo) {
+      await Employee.findByIdAndUpdate(task.assignedTo, { $inc: { tasksAssigned: 1 } });
+    }
+
+    await task.populate('assignedTo', 'name role');
+    res.status(201).json(task);
+  } catch (err) {
+    res.status(400).json({ message: err.message });
+  }
+};
+
+exports.updateTask = async (req, res) => {
+  try {
+    const task = await Task.findByIdAndUpdate(req.params.id, req.body, { new: true })
+      .populate('assignedTo', 'name role');
+    if (!task) return res.status(404).json({ message: 'Task not found.' });
+    res.json(task);
+  } catch (err) {
+    res.status(400).json({ message: err.message });
+  }
+};
+
+exports.completeTask = async (req, res) => {
+  try {
+    const task = await Task.findByIdAndUpdate(
+      req.params.id,
+      { status: 'completed', completedAt: new Date() },
+      { new: true }
+    );
+    if (!task) return res.status(404).json({ message: 'Task not found.' });
+
+    // Increment employee tasksDone counter
+    if (task.assignedTo) {
+      await Employee.findByIdAndUpdate(task.assignedTo, { $inc: { tasksDone: 1 } });
+    }
+
+    res.json(task);
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+};
+
+exports.deleteTask = async (req, res) => {
+  try {
+    const task = await Task.findById(req.params.id);
+    if (!task) return res.status(404).json({ message: 'Task not found.' });
+
+    // Authorization: only Admin, Manager, or task assigner can delete
+    if (!req.user.isAdmin && req.user.role !== 'Manager' && String(task.assignedBy) !== String(req.user._id)) {
+      return res.status(403).json({ message: 'Unauthorized to delete this task.' });
+    }
+
+    await Task.findByIdAndDelete(req.params.id);
+    res.json({ message: 'Task deleted.' });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+};

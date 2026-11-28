@@ -1,0 +1,83 @@
+{
+  "totalDurationSeconds": "391.8",
+  "stats": {
+    "teams": {
+      "total": 2838,
+      "inserted": 2838,
+      "skipped": 0,
+      "duplicates": 0
+    },
+    "subscriptions": {
+      "total": 2838,
+      "inserted": 2838,
+      "skipped": 0,
+      "duplicates": 0
+    },
+    "users": {
+      "total": 20556,
+      "inserted": 20556,
+      "skipped": 0,
+      "duplicates": 0
+    },
+    "projects": {
+      "total": 71792,
+      "inserted": 71792,
+      "overlaid": 61962,
+      "unmatched": 9830,
+      "duplicates": 0
+    },
+    "tasks": {
+      "total": 717470,
+      "inserted": 717470,
+      "overlaid": 628466,
+      "unmatched": 89004,
+      "duplicates": 0
+    },
+    "declarations": {
+      "total": 4446669,
+      "inserted": 4446669,
+      "duplicates": 0,
+      "dateCorrections": 23,
+      "zeroDurations": 6070,
+      "negativeDurations": 27
+    }
+  },
+  "collections": {
+    "teams": {
+      "count": 2838,
+      "sizeBytes": 477150,
+      "storageSizeMB": "0.19"
+    },
+    "subscriptions": {
+      "count": 2838,
+      "sizeBytes": 626734,
+      "storageSizeMB": "0.23"
+    },
+    "employees": {
+      "count": 20561,
+      "sizeBytes": 9975010,
+      "storageSizeMB": "2.27"
+    },
+    "projects": {
+      "count": 71792,
+      "sizeBytes": 22867902,
+      "storageSizeMB": "7.37"
+    },
+    "tasks": {
+      "count": 717470,
+      "sizeBytes": 273630656,
+      "storageSizeMB": "133.83"
+    },
+    "activities": {
+      "count": 4446669,
+      "sizeBytes": 1988773329,
+      "storageSizeMB": "540.27"
+    }
+  },
+  "integrityValidation": {
+    "orphanUsers": 0,
+    "orphanProjects": 0,
+    "orphanTasks": 0,
+    "orphanActivitiesSample10k": 0
+  }
+}

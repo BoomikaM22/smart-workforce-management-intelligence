@@ -1,0 +1,315 @@
+require('dotenv').config({ path: require('path').resolve(__dirname, '.env') });
+const validateEnv = require('./config/validateEnv');
+validateEnv();
+
+const express    = require('express');
+const http       = require('http');
+const cors       = require('cors');
+const morgan     = require('morgan');
+const { Server } = require('socket.io');
+const connectDB  = require('./config/db');
+
+// ── Routes ──────────────────────────────────────────────────────────────────
+const employeeRoutes = require('./routes/employeeRoutes');
+const taskRoutes     = require('./routes/taskRoutes');
+const actRoutes      = require('./routes/activityRoutes');
+const teamRoutes     = require('./routes/teamRoutes');
+const leaveRoutes    = require('./routes/leaveRoutes');
+const websiteActivityRoutes = require('./routes/websiteActivityRoutes');
+const attendanceRoutes = require('./routes/attendanceRoutes');
+const analyticsRoutes  = require('./routes/analyticsRoutes');
+
+// ── AI Route ─────────────────────────────────────────────────────────────────
+let Anthropic;
+try {
+  Anthropic = require('@anthropic-ai/sdk');
+} catch (e) {
+  // @anthropic-ai/sdk optional fallback
+}
+const jwt       = require('jsonwebtoken');
+const Employee  = require('./models/Employee');
+
+// ── Auth Middleware ───────────────────────────────────────────────────────────
+const protect = async (req, res, next) => {
+  const token = req.headers.authorization?.split(' ')[1];
+  if (!token) return res.status(401).json({ message: 'No token provided.' });
+  try {
+    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    req.user = await Employee.findById(decoded.id).select('-password');
+    if (!req.user) return res.status(401).json({ message: 'User not found.' });
+    if (req.user.status === 'inactive' || req.user.status === 'disabled' || req.user.status === 'terminated') {
+      return res.status(403).json({ message: 'Account is deactivated or disabled. Please contact an administrator.' });
+    }
+    next();
+  } catch {
+    res.status(401).json({ message: 'Invalid or expired token.' });
+  }
+};
+
+// Attach middleware to routes
+const empRouter  = require('./routes/employeeRoutes');
+const taskRouter = require('./routes/taskRoutes');
+const actRouter  = require('./routes/activityRoutes');
+
+// ── App Setup & CORS Resolver ─────────────────────────────────────────────────
+const app    = express();
+const server = http.createServer(app);
+
+const getAllowedOrigins = () => {
+  const configured = process.env.CLIENT_URL || process.env.FRONTEND_URL || 'http://localhost:3000';
+  return configured.split(',').map(s => s.trim().replace(/\/$/, '')).filter(Boolean);
+};
+
+const checkOriginAllowed = (origin) => {
+  if (!origin) return true; // Allow non-browser requests (health probes, curl)
+  const allowed = getAllowedOrigins();
+  const normalized = origin.replace(/\/$/, '');
+  return allowed.includes(normalized);
+};
+
+const corsOptions = {
+  origin: (origin, callback) => {
+    if (checkOriginAllowed(origin)) {
+      return callback(null, true);
+    }
+    return callback(new Error(`CORS blocked for origin: ${origin}`));
+  },
+  credentials: true,
+  methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS']
+};
+
+const io = new Server(server, {
+  cors: {
+    origin: (origin, callback) => {
+      if (checkOriginAllowed(origin)) {
+        return callback(null, true);
+      }
+      return callback(new Error(`Socket.io CORS blocked for origin: ${origin}`));
+    },
+    methods: ['GET', 'POST'],
+    credentials: true
+  }
+});
+
+// ── Connect DB ────────────────────────────────────────────────────────────────
+connectDB();
+
+// ── Security Headers Middleware (Phase 7 Security Hardening) ──────────────────
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('X-XSS-Protection', '1; mode=block');
+  res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self' ws: wss:;");
+  next();
+});
+
+// ── Global Middleware ─────────────────────────────────────────────────────────
+app.use(cors(corsOptions));
+app.use(express.json({ limit: '10mb' }));
+if (process.env.NODE_ENV === 'production') {
+  app.use(morgan(':remote-addr - :remote-user [:date[iso]] ":method :url HTTP/:http-version" :status :res[content-length] - :response-time ms'));
+} else {
+  app.use(morgan('dev'));
+}
+
+// ── NoSQL Query Sanitizer (Phase 7 Protection) ────────────────────────────────
+const sanitizeNoSql = (obj) => {
+  if (obj && typeof obj === 'object') {
+    for (const key of Object.keys(obj)) {
+      if (key.startsWith('$') || key.includes('.')) {
+        delete obj[key];
+      } else {
+        sanitizeNoSql(obj[key]);
+      }
+    }
+  }
+};
+app.use((req, res, next) => {
+  if (req.body) sanitizeNoSql(req.body);
+  if (req.query) sanitizeNoSql(req.query);
+  if (req.params) sanitizeNoSql(req.params);
+  next();
+});
+
+// ── Rate Limiter Middleware (Phase 7 Protection) ──────────────────────────────
+const rateLimitMap = new Map();
+const rateLimiter = (windowMs = 60000, maxRequests = 200) => (req, res, next) => {
+  const ip = req.ip || req.connection?.remoteAddress || '127.0.0.1';
+  const key = `${ip}_${req.baseUrl || req.path}`;
+  const now = Date.now();
+  const record = rateLimitMap.get(key) || { count: 0, resetTime: now + windowMs };
+
+  if (now > record.resetTime) {
+    record.count = 1;
+    record.resetTime = now + windowMs;
+  } else {
+    record.count++;
+  }
+  rateLimitMap.set(key, record);
+
+  res.setHeader('X-RateLimit-Limit', maxRequests);
+  res.setHeader('X-RateLimit-Remaining', Math.max(0, maxRequests - record.count));
+
+  if (record.count > maxRequests) {
+    return res.status(429).json({ message: 'Too many requests, please slow down.' });
+  }
+  next();
+};
+app.use('/api', rateLimiter(60000, 300));
+
+// Periodic cleanup of rateLimitMap
+setInterval(() => {
+  const now = Date.now();
+  for (const [k, v] of rateLimitMap.entries()) {
+    if (now > v.resetTime) rateLimitMap.delete(k);
+  }
+}, 120000);
+
+// ── Mount API Routes ──────────────────────────────────────────────────────────
+app.use('/api/employees', employeeRoutes);  // also handles /api/auth/*
+app.use('/api/auth',      employeeRoutes);
+app.use('/api/tasks',     taskRoutes);
+app.use('/api/activities',actRoutes);
+app.use('/api/teams',     teamRoutes);
+app.use('/api/leaves',    leaveRoutes);
+app.use('/api',           websiteActivityRoutes);
+app.use('/api/attendance',attendanceRoutes);
+app.use('/api/analytics', analyticsRoutes);
+
+// ── AI Analyst Route ──────────────────────────────────────────────────────────
+app.post('/api/ai/analyze', protect, async (req, res) => {
+  try {
+    const { query, context } = req.body;
+    if (!Anthropic || !process.env.ANTHROPIC_API_KEY) {
+      return res.status(503).json({ message: 'AI service not configured.' });
+    }
+    const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
+
+    const message = await client.messages.create({
+      model:      'claude-sonnet-4-20250514',
+      max_tokens: 1000,
+      system: 'You are an AI HR and productivity analyst. Give concise, actionable insights. Use employee names specifically. Under 200 words. Use bullet points for lists.',
+      messages: [{ role: 'user', content: `${context ? `Context:\n${context}\n\n` : ''}Question: ${query}` }],
+    });
+
+    res.json({ response: message.content[0].text });
+  } catch (err) {
+    console.error('AI Error:', err.message);
+    res.status(500).json({ message: 'AI service error.' });
+  }
+});
+
+// ── Health & Operational Telemetry Check (Phase 9 Hardening) ────────────────
+app.get('/api/health', (req, res) => {
+  const mem = process.memoryUsage();
+  const dbHealth = typeof connectDB.getDbHealth === 'function'
+    ? connectDB.getDbHealth()
+    : { status: 'healthy', state: 'connected' };
+
+  res.json({
+    status: 'OK',
+    timestamp: new Date().toISOString(),
+    version: '2.0.0',
+    uptimeSeconds: Math.floor(process.uptime()),
+    service: 'EmpMonitor Production API',
+    database: {
+      status: dbHealth.status,
+      state: dbHealth.state,
+      host: dbHealth.host,
+      name: dbHealth.name,
+      pool: {
+        min: dbHealth.minPoolSize,
+        max: dbHealth.maxPoolSize
+      }
+    },
+    memory: {
+      rssMB: Math.round(mem.rss / (1024 * 1024) * 10) / 10,
+      heapTotalMB: Math.round(mem.heapTotal / (1024 * 1024) * 10) / 10,
+      heapUsedMB: Math.round(mem.heapUsed / (1024 * 1024) * 10) / 10
+    },
+    realtime: {
+      socketEngine: 'Socket.io',
+      activeConnections: io?.engine?.clientsCount || 0
+    }
+  });
+});
+
+// ── Socket.io — Real-time Events ─────────────────────────────────────────────
+io.on('connection', (socket) => {
+  console.log('🔌 Client connected:', socket.id);
+
+  // Employee status change
+  socket.on('status_change', (data) => {
+    io.emit('status_updated', data);
+  });
+
+  // New activity
+  socket.on('new_activity', (data) => {
+    io.emit('activity_feed', data);
+  });
+
+  // Inactivity alert
+  socket.on('inactivity_alert', (data) => {
+    io.emit('admin_alert', { type: 'inactivity', ...data });
+  });
+
+  socket.on('disconnect', () => {
+    console.log('🔌 Client disconnected:', socket.id);
+  });
+});
+
+// ── Inactivity Check (every 5 min) ───────────────────────────────────────────
+setInterval(async () => {
+  const threshold = new Date(Date.now() - 30 * 60 * 1000); // 30 min
+  try {
+    const inactive = await Employee.find({
+      status: 'active',
+      lastSeen: { $lt: threshold },
+    }).select('name email');
+
+    inactive.forEach(emp => {
+      io.emit('admin_alert', {
+        type: 'inactivity',
+        employee: emp.name,
+        message: `${emp.name} inactive for 30+ minutes`,
+      });
+    });
+  } catch (err) {
+    console.error('Inactivity check error:', err.message);
+  }
+}, 5 * 60 * 1000);
+
+// ── Start Server ──────────────────────────────────────────────────────────────
+const PORT = process.env.PORT || 5000;
+server.listen(PORT, () => {
+  console.log(`\n🚀 EmpMonitor Server running on port ${PORT}`);
+  console.log(`📡 Socket.io real-time enabled`);
+  console.log(`🗄️  MongoDB: ${process.env.MONGO_URI ? 'Connected' : 'Waiting...'}\n`);
+});
+
+// ── Graceful Shutdown (Phase 10 Production Hardening) ─────────────────────────
+const gracefulShutdown = (signal) => {
+  console.log(`\n🛑 Received ${signal}. Starting graceful shutdown...`);
+  server.close(async () => {
+    console.log('HTTP and Socket.io server closed.');
+    try {
+      const mongoose = require('mongoose');
+      await mongoose.connection.close(false);
+      console.log('MongoDB connection closed cleanly.');
+      process.exit(0);
+    } catch (err) {
+      console.error('Error during MongoDB connection termination:', err.message);
+      process.exit(1);
+    }
+  });
+
+  setTimeout(() => {
+    console.error('Forced shutdown: Timed out waiting for active connections to close.');
+    process.exit(1);
+  }, 10000).unref();
+};
+
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+process.on('SIGINT', () => gracefulShutdown('SIGINT'));
