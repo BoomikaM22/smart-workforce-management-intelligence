@@ -17,6 +17,22 @@ exports.getAllTasks = async (req, res) => {
     if (req.query.projectId) {
       filter.projectId = req.query.projectId;
     }
+
+    // Role-based Department Isolation for Tasks
+    if (!req.user?.isAdmin) {
+      const isMgr = req.user?.role === 'Manager' || req.user?.role === 'Department Manager' || String(req.user?.role).toLowerCase() === 'manager';
+      if (isMgr && req.user?.department) {
+        const deptEmps = await Employee.find({ department: req.user.department }).select('_id').lean();
+        const deptEmpIds = deptEmps.map(e => e._id);
+        const deptFilter = { $or: [{ department: req.user.department }, { assignedTo: { $in: deptEmpIds } }] };
+        if (filter.$or) {
+          filter.$and = [{ $or: filter.$or }, deptFilter];
+          delete filter.$or;
+        } else {
+          Object.assign(filter, deptFilter);
+        }
+      }
+    }
     if (req.query.search) {
       const q = req.query.search.trim();
       filter.$or = [

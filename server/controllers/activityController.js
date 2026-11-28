@@ -114,7 +114,9 @@ exports.logActivity = async (req, res) => {
 exports.getDashboardStats = async (req, res) => {
   try {
     const range = req.query.range || 'all'; // 'all', '2024', 'historical', 'live'
-    const cacheKey = `stats_${range}`;
+    const isMgr = !req.user?.isAdmin && (req.user?.role === 'Manager' || req.user?.role === 'Department Manager' || String(req.user?.role).toLowerCase() === 'manager');
+    const mgrDept = isMgr ? req.user?.department : null;
+    const cacheKey = mgrDept ? `stats_${range}_dept_${mgrDept}` : `stats_${range}`;
 
     if (cacheStore[cacheKey] && (Date.now() - cacheStore[cacheKey].timestamp < CACHE_TTL_MS)) {
       return res.json(cacheStore[cacheKey].data);
@@ -122,35 +124,75 @@ exports.getDashboardStats = async (req, res) => {
 
     const db = mongoose.connection.db;
 
-    const [
-      totalEmployees,
-      activeEmployees,
-      inactiveEmployees,
-      onBreakEmployees,
-      totalTasks,
-      totalProjects,
-      totalDeclarations,
-      productionPerformers,
-      recentActivityDocs
-    ] = await Promise.all([
-      db.collection('employees').estimatedDocumentCount(),
-      db.collection('employees').countDocuments({ status: 'active' }),
-      db.collection('employees').countDocuments({ status: 'inactive' }),
-      db.collection('employees').countDocuments({ status: 'break' }),
-      db.collection('tasks').estimatedDocumentCount(),
-      db.collection('projects').estimatedDocumentCount(),
-      db.collection('activities').estimatedDocumentCount(),
-      db.collection('employees')
-        .find()
-        .sort({ productivityScore: -1, totalLoggedWorkHours: -1 })
-        .limit(5)
-        .toArray(),
-      db.collection('activities')
-        .find()
-        .sort({ createdAt: -1 })
-        .limit(10)
-        .toArray()
-    ]);
+    let totalEmployees, activeEmployees, inactiveEmployees, onBreakEmployees, totalTasks, totalProjects, totalDeclarations, productionPerformers, recentActivityDocs;
+
+    if (mgrDept) {
+      const deptEmpQuery = { department: mgrDept };
+      const deptEmps = await db.collection('employees').find(deptEmpQuery).project({ _id: 1, externalId: 1 }).toArray();
+      const deptEmpIds = deptEmps.map(e => e._id);
+      const deptExtIds = deptEmps.map(e => e.externalId).filter(Boolean);
+      const userIds = [...deptEmpIds.map(String), ...deptExtIds];
+
+      [
+        totalEmployees,
+        activeEmployees,
+        inactiveEmployees,
+        onBreakEmployees,
+        totalTasks,
+        totalProjects,
+        totalDeclarations,
+        productionPerformers,
+        recentActivityDocs
+      ] = await Promise.all([
+        db.collection('employees').countDocuments(deptEmpQuery),
+        db.collection('employees').countDocuments({ ...deptEmpQuery, status: 'active' }),
+        db.collection('employees').countDocuments({ ...deptEmpQuery, status: 'inactive' }),
+        db.collection('employees').countDocuments({ ...deptEmpQuery, status: 'break' }),
+        db.collection('tasks').countDocuments({ $or: [{ department: mgrDept }, { assignedTo: { $in: deptEmpIds } }] }),
+        db.collection('projects').countDocuments({ department: mgrDept }),
+        db.collection('activities').countDocuments({ employee: { $in: deptEmpIds } }),
+        db.collection('employees')
+          .find(deptEmpQuery)
+          .sort({ productivityScore: -1, totalLoggedWorkHours: -1 })
+          .limit(5)
+          .toArray(),
+        db.collection('activities')
+          .find({ employee: { $in: deptEmpIds } })
+          .sort({ createdAt: -1 })
+          .limit(10)
+          .toArray()
+      ]);
+    } else {
+      [
+        totalEmployees,
+        activeEmployees,
+        inactiveEmployees,
+        onBreakEmployees,
+        totalTasks,
+        totalProjects,
+        totalDeclarations,
+        productionPerformers,
+        recentActivityDocs
+      ] = await Promise.all([
+        db.collection('employees').estimatedDocumentCount(),
+        db.collection('employees').countDocuments({ status: 'active' }),
+        db.collection('employees').countDocuments({ status: 'inactive' }),
+        db.collection('employees').countDocuments({ status: 'break' }),
+        db.collection('tasks').estimatedDocumentCount(),
+        db.collection('projects').estimatedDocumentCount(),
+        db.collection('activities').estimatedDocumentCount(),
+        db.collection('employees')
+          .find()
+          .sort({ productivityScore: -1, totalLoggedWorkHours: -1 })
+          .limit(5)
+          .toArray(),
+        db.collection('activities')
+          .find()
+          .sort({ createdAt: -1 })
+          .limit(10)
+          .toArray()
+      ]);
+    }
 
     // Format recent activities for enterprise table
     const recentActivity = recentActivityDocs.map(a => {

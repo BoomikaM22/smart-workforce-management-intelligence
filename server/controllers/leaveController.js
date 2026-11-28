@@ -1253,10 +1253,10 @@ exports.getTeamLeaveCalendar = async (req, res) => {
       endDate: { $gte: startOfMonth }
     };
 
-    if (department && department !== 'all') {
-      filter.department = department;
-    } else if (!req.user.isAdmin && req.user.role === 'Manager') {
+    if (!req.user.isAdmin && (req.user.role === 'Manager' || req.user.role === 'Department Manager' || String(req.user.role).toLowerCase() === 'manager')) {
       filter.department = req.user.department;
+    } else if (department && department !== 'all') {
+      filter.department = department;
     }
 
     const leaves = await Leave.find(filter)

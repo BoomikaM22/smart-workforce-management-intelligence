@@ -125,4 +125,10 @@ export const getWorkforceInsights      = () => API.get('/analytics/insights');
 export const exportAnalyticsCSV        = (params) => API.get('/analytics/export/csv', { params, responseType: 'blob' });
 export const getPrintableReportPayload = (params) => API.get('/analytics/export/report', { params });
 
+// ── SWMI Phase 1 Dedicated Manager Workspace ──────────────
+export const getManagerOverview        = (params) => API.get('/manager/overview', { params });
+export const getManagerTeam            = (params) => API.get('/manager/team', { params });
+export const getManagerPendingLeaves   = () => API.get('/manager/leaves/pending');
+export const getManagerTasks           = (params) => API.get('/manager/tasks', { params });
+
 export default API;

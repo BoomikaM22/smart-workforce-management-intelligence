@@ -441,14 +441,24 @@ exports.getMonthlyCalendar = async (req, res) => {
     const currentMonth = month || getTodayDateString().slice(0, 7);
     const employeeId = targetId || req.user._id;
 
-    // Check authorization: Employee can only view own, unless manager or admin
-    if (!req.user.isAdmin && req.user.role !== 'Manager' && String(employeeId) !== String(req.user._id)) {
-      return res.status(403).json({ success: false, message: 'Unauthorized to view other employee attendance calendar.' });
-    }
-
     const employee = await Employee.findById(employeeId).select('name email department role');
     if (!employee) {
       return res.status(404).json({ success: false, message: 'Employee not found.' });
+    }
+
+    // Role-based authorization & department isolation:
+    if (!req.user.isAdmin) {
+      const isMgr = req.user.role === 'Manager' || req.user.role === 'Department Manager' || String(req.user.role).toLowerCase() === 'manager';
+      if (isMgr) {
+        if (employee.department !== req.user.department) {
+          return res.status(403).json({
+            success: false,
+            message: `Unauthorized. Department Managers can only view attendance for employees in their assigned department (${req.user.department}).`
+          });
+        }
+      } else if (String(employeeId) !== String(req.user._id)) {
+        return res.status(403).json({ success: false, message: 'Unauthorized to view other employee attendance calendar.' });
+      }
     }
 
     const schedule = await findApplicableSchedule(employeeId, employee.department);

@@ -19,7 +19,7 @@ exports.login = async (req, res) => {
       return res.status(401).json({ message: 'Invalid email or password.' });
 
     // Account status and disabled-user enforcement (Phase 7 Security)
-    if (emp.status === 'inactive' || emp.status === 'disabled' || emp.status === 'terminated') {
+    if (emp.status === 'disabled' || emp.status === 'terminated') {
       return res.status(403).json({ message: 'Account is deactivated or disabled. Please contact an administrator.' });
     }
 
@@ -124,6 +124,15 @@ exports.getAllEmployees = async (req, res) => {
     if (req.query.department && req.query.department !== 'all') {
       filter.department = req.query.department;
     }
+
+    // RBAC Department Scoping:
+    if (!req.user?.isAdmin) {
+      const isMgr = req.user?.role === 'Manager' || req.user?.role === 'Department Manager' || String(req.user?.role).toLowerCase() === 'manager';
+      if (isMgr) {
+        // Managers are strictly locked to their assigned department
+        filter.department = req.user.department;
+      }
+    }
     if (req.query.isSynthetic !== undefined) {
       filter.isSyntheticProfile = req.query.isSynthetic === 'true';
     }
@@ -195,8 +204,26 @@ exports.getEmployee = async (req, res) => {
 
     if (!emp) return res.status(404).json({ message: 'Employee not found.' });
 
-    // Role-based protection: sanitize if not admin
+    // Role-based protection & Department Isolation:
     if (!req.user?.isAdmin) {
+      const isMgr = req.user?.role === 'Manager' || req.user?.role === 'Department Manager' || String(req.user?.role).toLowerCase() === 'manager';
+      if (isMgr) {
+        if (emp.department && req.user.department && emp.department !== req.user.department) {
+          return res.status(403).json({
+            success: false,
+            message: `Unauthorized. Department Managers can only view employee profiles within their assigned department (${req.user.department}).`
+          });
+        }
+      } else {
+        // Regular staff can only access their own profile
+        const isSelf = String(emp._id) === String(req.user._id) || (emp.externalId && emp.externalId === req.user.externalId);
+        if (!isSelf) {
+          return res.status(403).json({
+            success: false,
+            message: 'Unauthorized. Employees are only permitted to view their own profile.'
+          });
+        }
+      }
       delete emp.salary;
       delete emp.phone;
     }

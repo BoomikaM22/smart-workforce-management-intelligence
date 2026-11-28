@@ -18,6 +18,7 @@ const leaveRoutes    = require('./routes/leaveRoutes');
 const websiteActivityRoutes = require('./routes/websiteActivityRoutes');
 const attendanceRoutes = require('./routes/attendanceRoutes');
 const analyticsRoutes  = require('./routes/analyticsRoutes');
+const managerRoutes    = require('./routes/managerRoutes');
 
 // ── AI Route ─────────────────────────────────────────────────────────────────
 let Anthropic;
@@ -37,7 +38,7 @@ const protect = async (req, res, next) => {
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
     req.user = await Employee.findById(decoded.id).select('-password');
     if (!req.user) return res.status(401).json({ message: 'User not found.' });
-    if (req.user.status === 'inactive' || req.user.status === 'disabled' || req.user.status === 'terminated') {
+    if (req.user.status === 'disabled' || req.user.status === 'terminated') {
       return res.status(403).json({ message: 'Account is deactivated or disabled. Please contact an administrator.' });
     }
     next();
@@ -177,6 +178,7 @@ app.use('/api/leaves',    leaveRoutes);
 app.use('/api',           websiteActivityRoutes);
 app.use('/api/attendance',attendanceRoutes);
 app.use('/api/analytics', analyticsRoutes);
+app.use('/api/manager',   managerRoutes);
 
 // ── AI Analyst Route ──────────────────────────────────────────────────────────
 app.post('/api/ai/analyze', protect, async (req, res) => {
