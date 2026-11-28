@@ -1,0 +1,36 @@
+{
+  "model_type": "Unsupervised Anomaly Detection (Workload)",
+  "algorithm": "IsolationForest(n_estimators=100, contamination=0.08)",
+  "features": [
+    "daily_mean_hours",
+    "daily_std_hours",
+    "daily_max_hours",
+    "weekly_hours_estimate",
+    "overtime_ratio",
+    "weekend_ratio"
+  ],
+  "score_calibration": {
+    "min_score": -0.1781,
+    "max_score": 0.1983
+  },
+  "thresholds": {
+    "normal": "< 45",
+    "elevated": "45 - 69",
+    "high": ">= 70"
+  },
+  "profiles_analyzed": 6723,
+  "distribution": {
+    "normal": 6049,
+    "elevated": 351,
+    "high": 323
+  },
+  "trained_at": "2026-11-28T14:39:40.857679Z",
+  "feature_medians": {
+    "daily_mean_hours": 7.312,
+    "daily_std_hours": 1.426,
+    "daily_max_hours": 10.0,
+    "weekly_hours_estimate": 36.562,
+    "overtime_ratio": 0.01,
+    "weekend_ratio": 0.0
+  }
+}

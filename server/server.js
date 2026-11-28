@@ -19,6 +19,7 @@ const websiteActivityRoutes = require('./routes/websiteActivityRoutes');
 const attendanceRoutes = require('./routes/attendanceRoutes');
 const analyticsRoutes  = require('./routes/analyticsRoutes');
 const managerRoutes    = require('./routes/managerRoutes');
+const mlRoutes         = require('./routes/mlRoutes');
 
 // ── AI Route ─────────────────────────────────────────────────────────────────
 let Anthropic;
@@ -179,6 +180,7 @@ app.use('/api',           websiteActivityRoutes);
 app.use('/api/attendance',attendanceRoutes);
 app.use('/api/analytics', analyticsRoutes);
 app.use('/api/manager',   managerRoutes);
+app.use('/api/ml',        mlRoutes);
 
 // ── AI Analyst Route ──────────────────────────────────────────────────────────
 app.post('/api/ai/analyze', protect, async (req, res) => {

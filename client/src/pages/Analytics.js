@@ -23,6 +23,7 @@ import {
   exportAnalyticsCSV,
   getPrintableReportPayload
 } from '../services/api';
+import MLIntelligenceSection from '../components/MLIntelligenceSection';
 import {
   IconBarChart,
   IconUsers,
@@ -259,6 +260,7 @@ const Analytics = () => {
             { id: 'attendance', label: 'Attendance Telemetry', icon: IconClock },
             { id: 'leaves', label: 'Leave Analytics', icon: IconCalendar },
             { id: 'insights', label: 'Operational Insights', icon: IconShieldCheck },
+            { id: 'ml', label: '🤖 ML Intelligence', icon: IconTrendingUp },
             { id: 'reports', label: 'Reports & Exports', icon: IconDownload }
           ].map(tab => {
             const Icon = tab.icon;
@@ -900,6 +902,13 @@ const Analytics = () => {
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      {/* ── ML Workforce Intelligence Tab ── */}
+      {activeTab === 'ml' && (
+        <div style={{ marginTop: 16 }}>
+          <MLIntelligenceSection department="all" />
         </div>
       )}
     </div>

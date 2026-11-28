@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { getManagerOverview } from '../services/api';
 import ManagerTeamHub from '../components/ManagerTeamHub';
+import MLIntelligenceSection from '../components/MLIntelligenceSection';
 
 const ManagerDashboard = () => {
   const [data, setData]       = useState(null);
@@ -254,7 +255,8 @@ const ManagerDashboard = () => {
           { key: 'team', label: `Team Roster (${teamMembers?.length || 0})` },
           { key: 'leaves', label: `Pending Leaves (${pendingLeaves?.length || 0})` },
           { key: 'tasks', label: `Department Tasks (${departmentTasks?.length || 0})` },
-          { key: 'activity', label: `Live Team Activity` }
+          { key: 'activity', label: `Live Team Activity` },
+          { key: 'ml', label: `🤖 ML Intelligence` }
         ].map(tab => (
           <button
             key={tab.key}
@@ -499,6 +501,11 @@ const ManagerDashboard = () => {
             </div>
           )}
         </div>
+      )}
+
+      {/* ── Tab 5: ML Workforce Intelligence ── */}
+      {activeTab === 'ml' && (
+        <MLIntelligenceSection department={department} />
       )}
     </div>
   );

@@ -1,0 +1,46 @@
+{
+  "model_type": "Supervised Regression",
+  "champion_model": "HistGradientBoosting Regressor",
+  "evaluation_metrics": {
+    "Linear Regression (Baseline)": {
+      "MAE_hours": 17.1244,
+      "RMSE_hours": 30.6124,
+      "R2_score": -0.025,
+      "training_time_sec": 0.02
+    },
+    "Decision Tree Regressor": {
+      "MAE_hours": 15.3073,
+      "RMSE_hours": 28.7022,
+      "R2_score": 0.0989,
+      "training_time_sec": 0.1
+    },
+    "Random Forest Regressor": {
+      "MAE_hours": 15.1042,
+      "RMSE_hours": 28.3973,
+      "R2_score": 0.1179,
+      "training_time_sec": 0.59
+    },
+    "HistGradientBoosting Regressor": {
+      "MAE_hours": 15.155,
+      "RMSE_hours": 28.0809,
+      "R2_score": 0.1375,
+      "training_time_sec": 0.97
+    }
+  },
+  "features": [
+    "planned_hours",
+    "is_container",
+    "has_parent",
+    "weekday",
+    "month",
+    "proj_median_prior"
+  ],
+  "target": "elapsed_duration (hours)",
+  "train_samples": 64000,
+  "test_samples": 16000,
+  "trained_at": "2026-11-28T14:39:33.193275Z",
+  "global_baselines": {
+    "median_hours": 6.75,
+    "mean_hours": 22.0
+  }
+}

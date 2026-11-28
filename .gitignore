@@ -51,3 +51,11 @@ Thumbs.db
 .system_generated/
 .user_uploaded/
 scratch/
+
+# Python / ML Service Virtual Environments and Caches
+ml_service/venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/

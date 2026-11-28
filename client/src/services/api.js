@@ -131,4 +131,10 @@ export const getManagerTeam            = (params) => API.get('/manager/team', { 
 export const getManagerPendingLeaves   = () => API.get('/manager/leaves/pending');
 export const getManagerTasks           = (params) => API.get('/manager/tasks', { params });
 
+// ── SWMI Phase 2 Machine Learning Intelligence ────────────
+export const predictTaskDuration       = (data) => API.post('/ml/predict-duration', data);
+export const getWorkloadAnomaly        = (empId) => API.get(`/ml/workload-anomaly${empId ? '/' + empId : ''}`);
+export const getDepartmentWorkloadML   = (params) => API.get('/ml/department-workload', { params });
+export const getMLModelMetrics         = () => API.get('/ml/metrics');
+
 export default API;
