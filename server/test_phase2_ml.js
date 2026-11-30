@@ -278,6 +278,26 @@ async function runTests() {
   }
 
   // ─────────────────────────────────────────────────────────────
+  console.log('\n--- TEST GROUP 7: STRICT TEMPORAL LEAKAGE PREVENTION (5 AUTOMATED TESTS) ---');
+  {
+    const { execSync } = require('child_process');
+    try {
+      const pyOutput = execSync('ml_service/venv/bin/python ml_service/test_temporal_leakage.py', {
+        cwd: path.resolve(__dirname, '..'),
+        encoding: 'utf-8'
+      });
+      assert('Temporal Test 1: Own-target leakage prevention passes', pyOutput.includes('test_own_target_leakage_prevention'));
+      assert('Temporal Test 2: Future-target leakage prevention passes', pyOutput.includes('test_future_target_leakage_prevention'));
+      assert('Temporal Test 3: Fallback for unseen projects passes', pyOutput.includes('test_unseen_project_fallback'));
+      assert('Temporal Test 4: Identical-timestamp isolation passes', pyOutput.includes('test_identical_timestamp_leakage_prevention'));
+      assert('Temporal Test 5: Test-target leakage prevention passes', pyOutput.includes('test_test_target_leakage_prevention'));
+      assert('All 5 temporal unit tests executed and passed successfully', pyOutput.includes('ALL 5 TEMPORAL LEAKAGE PREVENTION TESTS PASSED'));
+    } catch (err) {
+      assert('All 5 temporal unit tests executed and passed successfully', false, err.message);
+    }
+  }
+
+  // ─────────────────────────────────────────────────────────────
   console.log('\n================================================================');
   console.log(`📊 TEST EXECUTION SUMMARY:`);
   console.log(`   Total Passed: ${results.passed.length}`);

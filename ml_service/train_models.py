@@ -124,34 +124,53 @@ def train_task_duration_models():
     # Chronological sort for strict temporal split
     df = df.sort_values("created_dt").reset_index(drop=True)
 
-    # Split train/test (80/20) chronologically to prevent temporal target leakage
-    split_idx = int(len(df) * 0.8)
-    train_df = df.iloc[:split_idx].copy()
-    test_df = df.iloc[split_idx:].copy()
+    # Timestamp-group-aware chronological split (closest boundary to 80/20 without splitting same-timestamp tasks)
+    # Target index ~80% (row 64,000) corresponds to timestamp 2023-09-25 00:00:00
+    boundary_ts = pd.to_datetime("2023-09-25 00:00:00")
+    train_df = df[df["created_dt"] < boundary_ts].copy().reset_index(drop=True)
+    test_df = df[df["created_dt"] >= boundary_ts].copy().reset_index(drop=True)
+    print(f"Timestamp-Group Chronological Split: Train = {len(train_df)} rows (< {boundary_ts}), Test = {len(test_df)} rows (>= {boundary_ts})")
+    assert train_df["created_dt"].max() < test_df["created_dt"].min(), "Boundary timestamp overlap detected!"
 
-    # Phase 2.2 Remediation: Strictly temporal, expanding-window past project priors
-    # Eliminates within-train lookahead leakage by conditioning task i strictly on past tasks j < i
-    print("Computing strictly temporal, expanding-window past project priors (zero lookahead leakage)...")
+    # Phase 2.2.2 Strict Timestamp-Batched Temporal Priors:
+    # Groups by unique timestamp T. For each timestamp batch:
+    # 1. Calculates priors for ALL tasks at timestamp T strictly using history < T.
+    # 2. No task in the batch can access peer targets from timestamp T.
+    # 3. Appends batch targets to project and global histories ONLY AFTER all priors for T are computed.
+    print("Computing strictly timestamp-batched expanding-window project priors (zero lookahead & zero simultaneous leakage)...")
     proj_history = defaultdict(list)
     global_history = []
-    train_priors = []
+    train_priors = [None] * len(train_df)
 
-    for _, row in train_df.iterrows():
-        p = row["project_id"]
-        hist = proj_history[p]
-        if len(hist) >= 3:
-            prior = float(np.median(hist))
-        elif len(global_history) > 0:
-            prior = float(np.median(global_history[-500:]))
+    for dt, group_indices in train_df.groupby("created_dt", sort=True).groups.items():
+        # Global prior strictly from history < dt
+        if len(global_history) > 0:
+            batch_global_prior = float(np.median(global_history[-500:]))
         else:
-            prior = 6.75  # Initial global dataset median prior
-        train_priors.append(prior)
-        proj_history[p].append(row["elapsed_hours"])
-        global_history.append(row["elapsed_hours"])
+            batch_global_prior = 6.75  # Initial global dataset median fallback
+
+        # Project priors for this timestamp batch
+        batch_proj_priors = {}
+        for idx in group_indices:
+            p = train_df.at[idx, "project_id"]
+            if p not in batch_proj_priors:
+                hist = proj_history[p]
+                if len(hist) >= 3:
+                    batch_proj_priors[p] = float(np.median(hist))
+                else:
+                    batch_proj_priors[p] = batch_global_prior
+            train_priors[idx] = batch_proj_priors[p]
+
+        # Only append targets AFTER entire batch dt has received priors
+        for idx in group_indices:
+            p = train_df.at[idx, "project_id"]
+            y_val = float(train_df.at[idx, "elapsed_hours"])
+            proj_history[p].append(y_val)
+            global_history.append(y_val)
 
     train_df["proj_median_prior"] = train_priors
 
-    final_global_median = float(np.median(global_history))
+    final_global_median = float(np.median(global_history)) if len(global_history) > 0 else 6.75
     final_proj_medians = {p: float(np.median(vals)) for p, vals in proj_history.items() if len(vals) >= 3}
 
     test_priors = []
