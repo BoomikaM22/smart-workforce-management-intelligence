@@ -25,6 +25,7 @@ const aiRoutes         = require('./routes/aiRoutes');
 
 const Employee  = require('./models/Employee');
 const { verifyToken } = require('./config/jwtConfig');
+const redisStore = require('./services/redisStore');
 
 // ── App Setup & CORS Resolver ─────────────────────────────────────────────────
 const app    = express();
@@ -119,16 +120,11 @@ app.use((req, res, next) => {
   next();
 });
 
-// ── Rate Limiter Middleware (Phase 7 Protection) ──────────────────────────────
-// ARCHITECTURAL NOTE: In-process Map rate limiter is suitable for single-instance
-// deployments. Horizontal multi-instance scaling requires a shared Redis store.
+// ── Distributed Rate Limiter Middleware (Phase 8 Redis + Safe Fallback) ────────
 const rateLimitMap = new Map();
-const rateLimiter = (windowMs = 60000, maxRequests = 200) => (req, res, next) => {
-  const ip = req.ip || req.connection?.remoteAddress || '127.0.0.1';
-  const key = `${ip}_${req.baseUrl || req.path}`;
+const applyInMemoryRateLimit = (key, windowMs, maxRequests, res) => {
   const now = Date.now();
   const record = rateLimitMap.get(key) || { count: 0, resetTime: now + windowMs };
-
   if (now > record.resetTime) {
     record.count = 1;
     record.resetTime = now + windowMs;
@@ -136,14 +132,43 @@ const rateLimiter = (windowMs = 60000, maxRequests = 200) => (req, res, next) =>
     record.count++;
   }
   rateLimitMap.set(key, record);
-
   res.setHeader('X-RateLimit-Limit', maxRequests);
   res.setHeader('X-RateLimit-Remaining', Math.max(0, maxRequests - record.count));
+  res.setHeader('X-RateLimit-Store', 'memory');
+  return record.count > maxRequests;
+};
 
-  if (record.count > maxRequests) {
+const rateLimiter = (windowMs = 60000, maxRequests = 200, store = redisStore) => async (req, res, next) => {
+  const ip = req.ip || req.connection?.remoteAddress || '127.0.0.1';
+  const key = `swmi:rl:${ip}_${req.baseUrl || req.path}`;
+
+  if (store && store.isConfigured()) {
+    try {
+      const count = await store.incrementWithWindow(key, windowMs);
+      res.setHeader('X-RateLimit-Limit', maxRequests);
+      res.setHeader('X-RateLimit-Remaining', Math.max(0, maxRequests - count));
+      res.setHeader('X-RateLimit-Store', 'redis');
+      if (count > maxRequests) {
+        return res.status(429).json({ message: 'Too many requests, please slow down.' });
+      }
+      return next();
+    } catch (err) {
+      console.error('Redis rate-limit error:', err.message);
+      if (process.env.NODE_ENV === 'production' && process.env.RATE_LIMIT_FAIL_CLOSED === 'true') {
+        return res.status(503).json({ message: 'Rate limiting service temporarily unavailable.' });
+      }
+      // Emergency in-memory fallback: never allow unrestricted API access
+      if (applyInMemoryRateLimit(key, windowMs, maxRequests, res)) {
+        return res.status(429).json({ message: 'Too many requests, please slow down.' });
+      }
+      return next();
+    }
+  }
+
+  if (applyInMemoryRateLimit(key, windowMs, maxRequests, res)) {
     return res.status(429).json({ message: 'Too many requests, please slow down.' });
   }
-  next();
+  return next();
 };
 app.use('/api', rateLimiter(60000, 300));
 
@@ -200,7 +225,8 @@ app.get('/api/health', (req, res) => {
     realtime: {
       socketEngine: 'Socket.io',
       activeConnections: io?.engine?.clientsCount || 0
-    }
+    },
+    redis: redisStore.getStatus()
   });
 });
 
@@ -295,16 +321,14 @@ io.on('connection', (socket) => {
   });
 });
 
-// ── Inactivity Check (every 5 min with Cooldown Deduplication) ────────────────
-// ARCHITECTURAL NOTE:
-// In clustered or multi-instance deployments, this cron must either run on a
-// single designated worker node or synchronize using a distributed lock (e.g. Redis).
+// ── Distributed Inactivity Check (Phase 8 Redis Cooldown Lock + Safe Fallback) ─
 const inactivityAlertCooldowns = new Map(); // employeeId -> timestamp
 
-const inactivityInterval = setInterval(async () => {
+const runInactivityCheck = async (ioInstance = io, store = redisStore) => {
   const threshold = new Date(Date.now() - 30 * 60 * 1000); // 30 min inactivity threshold
   const alertCooldown = 60 * 60 * 1000; // 1-hour cooldown per inactive employee
   const now = Date.now();
+  let alertsEmitted = 0;
 
   try {
     const inactive = await Employee.find({
@@ -312,12 +336,36 @@ const inactivityInterval = setInterval(async () => {
       lastSeen: { $lt: threshold },
     }).select('name email lastSeen department');
 
-    inactive.forEach(emp => {
+    for (const emp of inactive) {
       const empId = emp._id.toString();
-      const lastAlerted = inactivityAlertCooldowns.get(empId) || 0;
-      if (now - lastAlerted >= alertCooldown) {
-        inactivityAlertCooldowns.set(empId, now);
-        io.to('admin_room').emit('admin_alert', {
+      let shouldAlert = false;
+
+      if (store && store.isConfigured()) {
+        try {
+          shouldAlert = await store.acquireCooldownLock(`swmi:inactivity:${empId}`, alertCooldown);
+        } catch (redisErr) {
+          console.error('Redis inactivity cooldown error:', redisErr.message);
+          if (process.env.INACTIVITY_FAIL_SAFE === 'skip') {
+            shouldAlert = false;
+          } else {
+            const lastAlerted = inactivityAlertCooldowns.get(empId) || 0;
+            if (now - lastAlerted >= alertCooldown) {
+              inactivityAlertCooldowns.set(empId, now);
+              shouldAlert = true;
+            }
+          }
+        }
+      } else {
+        const lastAlerted = inactivityAlertCooldowns.get(empId) || 0;
+        if (now - lastAlerted >= alertCooldown) {
+          inactivityAlertCooldowns.set(empId, now);
+          shouldAlert = true;
+        }
+      }
+
+      if (shouldAlert) {
+        alertsEmitted++;
+        ioInstance.to('admin_room').emit('admin_alert', {
           type: 'inactivity',
           employee: emp.name,
           employeeId: emp._id,
@@ -326,9 +374,9 @@ const inactivityInterval = setInterval(async () => {
           message: `${emp.name} inactive for 30+ minutes`,
         });
       }
-    });
+    }
 
-    // Prune stale cache entries (> 24 hours) to prevent memory growth
+    // Prune stale local fallback cache entries (> 24 hours)
     if (inactivityAlertCooldowns.size > 5000) {
       for (const [id, ts] of inactivityAlertCooldowns.entries()) {
         if (now - ts > 24 * 60 * 60 * 1000) {
@@ -339,14 +387,18 @@ const inactivityInterval = setInterval(async () => {
   } catch (err) {
     console.error('Inactivity check error:', err.message);
   }
-}, 5 * 60 * 1000);
+  return alertsEmitted;
+};
+
+const inactivityInterval = setInterval(() => runInactivityCheck(io, redisStore), 5 * 60 * 1000);
 
 // ── Start Server ──────────────────────────────────────────────────────────────
 const PORT = process.env.PORT || 5000;
 server.listen(PORT, () => {
   console.log(`\n🚀 EmpMonitor Server running on port ${PORT}`);
   console.log(`📡 Socket.io real-time enabled`);
-  console.log(`🗄️  MongoDB: ${process.env.MONGO_URI ? 'Connected' : 'Waiting...'}\n`);
+  console.log(`🗄️  MongoDB: ${process.env.MONGO_URI ? 'Connected' : 'Waiting...'}`);
+  console.log(`⚡ Rate-Limit/Cooldown Store: ${redisStore.isConfigured() ? 'Redis Distributed' : 'In-Memory Single-Instance'}\n`);
 });
 
 // ── Graceful Shutdown (Phase 10 Production Hardening) ─────────────────────────
@@ -356,12 +408,13 @@ const gracefulShutdown = (signal) => {
   server.close(async () => {
     console.log('HTTP and Socket.io server closed.');
     try {
+      await redisStore.disconnect();
       const mongoose = require('mongoose');
       await mongoose.connection.close(false);
-      console.log('MongoDB connection closed cleanly.');
+      console.log('MongoDB and Redis connections closed cleanly.');
       process.exit(0);
     } catch (err) {
-      console.error('Error during MongoDB connection termination:', err.message);
+      console.error('Error during connection termination:', err.message);
       process.exit(1);
     }
   });
@@ -375,4 +428,4 @@ const gracefulShutdown = (signal) => {
 process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
 process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 
-module.exports = { app, server, io };
+module.exports = { app, server, io, rateLimiter, runInactivityCheck };

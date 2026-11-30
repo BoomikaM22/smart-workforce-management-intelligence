@@ -410,32 +410,45 @@ async function analyzeWorkforceQuery({ req, query, department = null, requireExt
   let responseText = null;
   let usedProvider = 'grounded-local';
 
+  const aiTimeoutMs = Math.max(1000, Number(process.env.AI_TIMEOUT_MS) || 10000);
+
   if (providerInfo.provider === 'anthropic' && providerInfo.externalConfigured) {
     try {
       const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
-      const msg = await client.messages.create({
-        model: process.env.ANTHROPIC_MODEL || 'claude-sonnet-4-20250514',
-        max_tokens: 600,
-        system:
-          'You are the SWMI Workforce Analytics Assistant. Answer concisely using ONLY the verified JSON data provided. ' +
-          'Never invent numbers, employees, or departments. If data is 0 or empty, state that it is unavailable. ' +
-          'Respect the authorized scope strictly.',
-        messages: [
-          {
-            role: 'user',
-            content: `Authorized Scope Data:\n${JSON.stringify(metrics)}\n\n${authNotice ? `Note: ${authNotice}\n` : ''}User Question: ${query}`
-          }
-        ]
-      });
+      const msg = await Promise.race([
+        client.messages.create({
+          model: process.env.ANTHROPIC_MODEL || 'claude-sonnet-4-20250514',
+          max_tokens: 600,
+          system:
+            'You are the SWMI Workforce Analytics Assistant. Answer concisely using ONLY the verified JSON data provided. ' +
+            'Never invent numbers, employees, or departments. If data is 0 or empty, state that it is unavailable. ' +
+            'Respect the authorized scope strictly.',
+          messages: [
+            {
+              role: 'user',
+              content: `Authorized Scope Data:\n${JSON.stringify(metrics)}\n\n${authNotice ? `Note: ${authNotice}\n` : ''}User Question: ${query}`
+            }
+          ]
+        }),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('Anthropic request timed out.')), aiTimeoutMs))
+      ]);
       responseText = msg?.content?.[0]?.text || null;
       if (responseText) usedProvider = 'anthropic';
     } catch (err) {
       console.warn('Anthropic provider fallback to grounded-local:', err.message);
+      if (requireExternalProvider) {
+        const e = new Error('External AI provider request failed or timed out.');
+        e.statusCode = 502;
+        throw e;
+      }
     }
   } else if (providerInfo.provider === 'openai' && providerInfo.externalConfigured) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), aiTimeoutMs);
     try {
       const oaiRes = await fetch('https://api.openai.com/v1/chat/completions', {
         method: 'POST',
+        signal: controller.signal,
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${process.env.OPENAI_API_KEY}`
@@ -461,9 +474,20 @@ async function analyzeWorkforceQuery({ req, query, department = null, requireExt
         const data = await oaiRes.json();
         responseText = data?.choices?.[0]?.message?.content || null;
         if (responseText) usedProvider = 'openai';
+      } else if (requireExternalProvider) {
+        const e = new Error(`External AI provider returned HTTP ${oaiRes.status}.`);
+        e.statusCode = 502;
+        throw e;
       }
     } catch (err) {
-      console.warn('OpenAI provider fallback to grounded-local:', err.message);
+      console.warn('OpenAI provider fallback to grounded-local:', err.name === 'AbortError' ? 'timeout' : err.message);
+      if (requireExternalProvider) {
+        const e = new Error('External AI provider request failed or timed out.');
+        e.statusCode = err.statusCode || 502;
+        throw e;
+      }
+    } finally {
+      clearTimeout(timer);
     }
   }
 

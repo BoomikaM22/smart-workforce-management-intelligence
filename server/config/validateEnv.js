@@ -61,6 +61,20 @@ const validateEnv = () => {
     warnings.push('Neither SMTP_HOST nor SENDGRID_API_KEY is configured. System will operate in simulated email mode.');
   }
 
+  // 6. Redis Distributed Store Validation (Optional in dev, recommended in clustered prod)
+  const redisUrl = process.env.REDIS_URL;
+  if (redisUrl && !redisUrl.startsWith('redis://') && !redisUrl.startsWith('rediss://')) {
+    errors.push('REDIS_URL must begin with "redis://" or "rediss://".');
+  } else if (isProduction && !redisUrl) {
+    warnings.push('REDIS_URL is not configured. Rate limiting and inactivity cooldowns will run in single-instance memory mode.');
+  }
+
+  // 7. AI Provider Validation
+  const aiProvider = process.env.AI_PROVIDER;
+  if (aiProvider && !['anthropic', 'openai', 'deterministic'].includes(aiProvider.toLowerCase())) {
+    errors.push(`AI_PROVIDER must be one of "anthropic", "openai", or "deterministic", received: "${aiProvider}".`);
+  }
+
   // Output warnings if any
   if (warnings.length > 0) {
     console.warn('\n⚠️  [ENV CONFIGURATION WARNINGS]:');

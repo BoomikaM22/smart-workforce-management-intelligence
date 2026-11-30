@@ -1,9 +1,9 @@
 # Smart Workforce Management & Intelligence Platform (SWMI) — Project Status
 
 **Repository:** `/Users/padmanaban/Desktop/employee-monitoring-system`  
-**Active Branch:** `feat/phase-4-ai-admin-intelligence`  
+**Active Branch:** `feat/phase-8-production-hardening`  
 **Main Baseline:** `97b66a08458a7a9d3fb90b06ad670be3c8e7167e` (unchanged)  
-**Verified Phase 3 Commit:** `918d4f826148fd07ab0d26b4cdbc64e91f41b776`
+**Verified Phase 6 Commit:** `883a2ea9decd813db53ca98627f90afaa1eb929a`
 
 ---
 
@@ -14,8 +14,10 @@
 | **Phase 0** | Baseline & Data Integrity Checkpoint | ✅ Completed | `9c300ff` |
 | **Phase 1** | Dedicated Manager Workspace & Department RBAC Isolation | ✅ Completed | 24/24 PASS (`8f059f9`) |
 | **Phase 2** | ML Microservice (HistGradientBoosting), Temporal Priors & Fail-Safe ID Validation | ✅ Completed | 57/57 ML + 14/14 Unit PASS (`1e41f35`) |
-| **Phase 3** | Unified Security, Dual-Token Atomic Rotation, Socket.IO Isolation & Audit Trail | ✅ Conditional Pass | 59/59 PASS (`918d4f8`) |
-| **Phase 4** | Smart Task Assignment, AI Workforce Assistant, Enterprise Design System & Advanced Admin Dashboard | ✅ Completed | 27/27 Phase 4 + Full Phase 1–3 Regression |
+| **Phase 3** | Unified Security, Dual-Token Atomic Rotation, Socket.IO Isolation & Audit Trail | ✅ Verified | 59/59 PASS (`918d4f8`) |
+| **Phase 4** | Smart Task Assignment, AI Workforce Assistant, Enterprise Design System & Advanced Admin Dashboard | ✅ Verified | 27/27 PASS (`d24b69b`) |
+| **Phase 6** | Task API & Legacy Analytics RBAC, Hardcoded KPI Removal, Refresh Token Hardening | ✅ Verified | 24/24 PASS (`883a2ea`) |
+| **Phase 8** | Distributed Redis Rate-Limiting & Inactivity Cooldowns, Transaction Hardening, AI Timeouts, Client ESLint & Deployment Templates | ✅ Completed | 16/16 Phase 8 + Full Phase 1–6 Regression |
 
 ---
 
