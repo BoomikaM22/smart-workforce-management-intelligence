@@ -57,7 +57,15 @@ const EmployeeSchema = new mongoose.Schema({
     replacementToken: { type: String },
     replacementHash: { type: String }
   }],
+
+  // Phase 4 Smart Task Assignment Competencies & Capacity
+  skills:              [{ type: String, trim: true }],
+  competencyLevel:     { type: String, enum: ['junior', 'mid', 'senior', 'lead'], default: 'mid' },
+  maxConcurrentTasks:  { type: Number, default: 5, min: 1 },
 }, { timestamps: true });
+
+EmployeeSchema.index({ department: 1, status: 1 });
+EmployeeSchema.index({ skills: 1 });
 
 // Hash password before save
 EmployeeSchema.pre('save', async function (next) {

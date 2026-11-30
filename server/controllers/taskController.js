@@ -3,6 +3,8 @@ const Employee = require('../models/Employee');
 const mongoose = require('mongoose');
 const crypto   = require('crypto');
 const mlService = require('../services/mlService');
+const smartAssignmentService = require('../services/smartAssignmentService');
+const { isAdmin, isManager } = require('../middleware/auth');
 const { logAuditEvent } = require('../utils/auditLogger');
 
 exports.getAllTasks = async (req, res) => {
@@ -178,7 +180,22 @@ exports.createTask = async (req, res) => {
       await Employee.findByIdAndUpdate(task.assignedTo, { $inc: { tasksAssigned: 1 } });
     }
 
-    await task.populate('assignedTo', 'name role email');
+    await task.populate('assignedTo', 'name role email department');
+
+    // Phase 4: Record initial assignment in assignmentHistory
+    if (task.assignedTo) {
+      task.assignmentHistory = [{
+        employeeId: task.assignedTo._id,
+        employeeName: task.assignedTo.name,
+        assignedBy: req.user._id,
+        assignedByName: req.user.name,
+        mode: req.body.assignmentMode || 'manual',
+        score: typeof req.body.assignmentScore === 'number' ? req.body.assignmentScore : undefined,
+        reason: req.body.assignmentReason || 'Initial task creation assignment',
+        timestamp: new Date()
+      }];
+      await task.save();
+    }
 
     // Audit log
     await logAuditEvent(req, {
@@ -244,5 +261,78 @@ exports.deleteTask = async (req, res) => {
     res.json({ message: 'Task deleted.' });
   } catch (err) {
     res.status(500).json({ message: err.message });
+  }
+};
+
+// ── Phase 4 Smart Task Assignment Endpoints ───────────────────────────────────
+exports.recommendAssignee = async (req, res) => {
+  try {
+    const result = await smartAssignmentService.recommendAssignees({
+      user: req.user,
+      taskId: req.body.taskId || req.query.taskId,
+      title: req.body.title,
+      description: req.body.description,
+      priority: req.body.priority,
+      plannedHours: req.body.plannedHours,
+      department: req.body.department,
+      project: req.body.project,
+      requiredSkills: req.body.requiredSkills,
+      limit: req.body.limit
+    });
+    res.json({ success: true, ...result });
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ success: false, message: err.message });
+  }
+};
+
+exports.assignTask = async (req, res) => {
+  try {
+    const task = await smartAssignmentService.assignTaskToEmployee({
+      req,
+      taskId: req.params.id,
+      employeeId: req.body.employeeId,
+      mode: req.body.mode || 'smart_recommended',
+      score: req.body.score,
+      reason: req.body.reason
+    });
+    res.json({ success: true, task });
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ success: false, message: err.message });
+  }
+};
+
+exports.getAssignmentHistory = async (req, res) => {
+  try {
+    const id = req.params.id;
+    let task = null;
+    if (mongoose.Types.ObjectId.isValid(id)) {
+      task = await Task.findById(id).select('title department assignedTo assignmentHistory').lean();
+    }
+    if (!task) {
+      task = await Task.findOne({ externalId: id }).select('title department assignedTo assignmentHistory').lean();
+    }
+    if (!task) {
+      return res.status(404).json({ success: false, message: 'Task not found.' });
+    }
+
+    // RBAC check: Admin, Manager of same department, or assigned employee
+    if (!isAdmin(req.user)) {
+      if (isManager(req.user)) {
+        if (task.department && req.user.department && task.department !== req.user.department) {
+          return res.status(403).json({ success: false, message: 'Forbidden: Task belongs to another department.' });
+        }
+      } else if (String(task.assignedTo) !== String(req.user._id)) {
+        return res.status(403).json({ success: false, message: 'Forbidden: You can only view assignment history for your own tasks.' });
+      }
+    }
+
+    res.json({
+      success: true,
+      taskId: task._id,
+      title: task.title,
+      assignmentHistory: (task.assignmentHistory || []).slice().reverse()
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
   }
 };

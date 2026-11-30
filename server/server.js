@@ -21,14 +21,8 @@ const attendanceRoutes = require('./routes/attendanceRoutes');
 const analyticsRoutes  = require('./routes/analyticsRoutes');
 const managerRoutes    = require('./routes/managerRoutes');
 const mlRoutes         = require('./routes/mlRoutes');
+const aiRoutes         = require('./routes/aiRoutes');
 
-// ── AI Route ─────────────────────────────────────────────────────────────────
-let Anthropic;
-try {
-  Anthropic = require('@anthropic-ai/sdk');
-} catch (e) {
-  // @anthropic-ai/sdk optional fallback
-}
 const jwt       = require('jsonwebtoken');
 const Employee  = require('./models/Employee');
 const { verifyToken } = require('./config/jwtConfig');
@@ -194,29 +188,7 @@ app.use('/api/attendance',attendanceRoutes);
 app.use('/api/analytics', analyticsRoutes);
 app.use('/api/manager',   managerRoutes);
 app.use('/api/ml',        mlRoutes);
-
-// ── AI Analyst Route ──────────────────────────────────────────────────────────
-app.post('/api/ai/analyze', protect, async (req, res) => {
-  try {
-    const { query, context } = req.body;
-    if (!Anthropic || !process.env.ANTHROPIC_API_KEY) {
-      return res.status(503).json({ message: 'AI service not configured.' });
-    }
-    const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
-
-    const message = await client.messages.create({
-      model:      'claude-sonnet-4-20250514',
-      max_tokens: 1000,
-      system: 'You are an AI HR and productivity analyst. Give concise, actionable insights. Use employee names specifically. Under 200 words. Use bullet points for lists.',
-      messages: [{ role: 'user', content: `${context ? `Context:\n${context}\n\n` : ''}Question: ${query}` }],
-    });
-
-    res.json({ response: message.content[0].text });
-  } catch (err) {
-    console.error('AI Error:', err.message);
-    res.status(500).json({ message: 'AI service error.' });
-  }
-});
+app.use('/api/ai',        rateLimiter(60000, 40), aiRoutes);
 
 // ── Health & Operational Telemetry Check (Phase 9 Hardening) ────────────────
 app.get('/api/health', (req, res) => {

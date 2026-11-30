@@ -1,12 +1,14 @@
 import React from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import './styles/main.css';
+import './styles/design-system.css';
 
 import Sidebar          from './components/Sidebar';
 import Navbar           from './components/Navbar';
 import Login            from './pages/Login';
 import Dashboard        from './pages/Dashboard';
 import ManagerDashboard from './pages/ManagerDashboard';
+import AIAssistant      from './pages/AIAssistant';
 import AddEmployee      from './pages/AddEmployee';
 import EmployeeList     from './pages/EmployeeList';
 import ActivityMonitor  from './pages/ActivityMonitor';
@@ -60,6 +62,7 @@ const AppLayout = () => {
             <Route path="/attendance"       element={<Attendance />} />
             <Route path="/leave"            element={<Leave />} />
             <Route path="/analytics"        element={<Analytics />} />
+            <Route path="/ai-assistant"     element={<AIAssistant />} />
             <Route path="/profile"          element={<Profile />} />
             <Route path="/add-employee"     element={<AddEmployee />} />
             <Route path="*"                 element={<Navigate to={isManager ? "/manager/dashboard" : "/dashboard"} replace />} />

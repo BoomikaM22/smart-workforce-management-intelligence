@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { getAllTasks, getTask, createTask, predictTaskDuration, getEmployees } from '../services/api';
+import { getAllTasks, getTask, createTask, predictTaskDuration, getEmployees, recommendTaskAssignee } from '../services/api';
 
 const TaskList = () => {
   const [tasks, setTasks]                 = useState([]);
@@ -26,6 +26,13 @@ const TaskList = () => {
   const [predictedResult, setPredictedResult]       = useState(null);
   const [createError, setCreateError]               = useState(null);
   const [submitting, setSubmitting]                 = useState(false);
+
+  // Phase 4: Smart Task Assignment Recommendations
+  const [recommendations, setRecommendations]       = useState([]);
+  const [recommending, setRecommending]             = useState(false);
+  const [assignmentMode, setAssignmentMode]         = useState('manual');
+  const [assignmentScore, setAssignmentScore]       = useState(null);
+  const [assignmentReason, setAssignmentReason]     = useState('');
 
   const currentUser = JSON.parse(localStorage.getItem('emp_user') || '{}');
   const canCreateTask = !!currentUser.isAdmin || currentUser.role === 'Manager' || currentUser.role === 'Department Manager';
@@ -134,6 +141,26 @@ const TaskList = () => {
     }
   };
 
+  const handleRecommendAssignees = async () => {
+    setRecommending(true);
+    setCreateError(null);
+    try {
+      const res = await recommendTaskAssignee({
+        title: newTitle || 'Task',
+        priority: newPriority,
+        plannedHours: Number(newPlannedHours) || 8,
+        project: newProject || undefined,
+        department: currentUser.isAdmin ? undefined : currentUser.department,
+        limit: 4
+      });
+      setRecommendations(res.data?.recommendations || []);
+    } catch (err) {
+      setCreateError(err.response?.data?.message || 'Unable to fetch smart assignee recommendations.');
+    } finally {
+      setRecommending(false);
+    }
+  };
+
   const handleCreateTask = async (e) => {
     e.preventDefault();
     if (!newTitle.trim()) {
@@ -155,12 +182,19 @@ const TaskList = () => {
         priority: newPriority,
         isContainer: newIsContainer,
         assignedTo: newAssignedTo,
-        department: currentUser.department
+        department: currentUser.department,
+        assignmentMode,
+        assignmentScore,
+        assignmentReason
       });
 
       setCreateModalOpen(false);
       setNewTitle('');
       setPredictedResult(null);
+      setRecommendations([]);
+      setAssignmentMode('manual');
+      setAssignmentScore(null);
+      setAssignmentReason('');
       fetchTasks();
     } catch (err) {
       setCreateError(err.response?.data?.message || 'Failed to create task in database.');
@@ -697,6 +731,86 @@ const TaskList = () => {
                   ) : (
                     <div style={{ fontSize: 11, color: '#94a3b8' }}>
                       Click 'Predict Duration' to calculate ML estimates against trained HistGradientBoosting Regressor priors.
+                    </div>
+                  )}
+                </div>
+
+                {/* ── Phase 4 Smart Task Assignment Section ── */}
+                <div style={{ background: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: 8, padding: 12, marginTop: 4 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                    <span style={{ fontSize: 12, fontWeight: 700, color: '#14532d' }}>
+                      ✨ Smart Assignee Recommendation
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleRecommendAssignees}
+                      disabled={recommending}
+                      style={{
+                        background: '#dcfce7',
+                        color: '#166534',
+                        border: '1px solid #86efac',
+                        padding: '4px 10px',
+                        borderRadius: 6,
+                        fontSize: 11,
+                        fontWeight: 700,
+                        cursor: recommending ? 'not-allowed' : 'pointer'
+                      }}
+                    >
+                      {recommending ? 'Scoring...' : '🎯 Recommend Best Fit'}
+                    </button>
+                  </div>
+
+                  {recommendations.length > 0 ? (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                      {recommendations.map((rec) => {
+                        const selected = String(newAssignedTo) === String(rec.employee._id);
+                        return (
+                          <div
+                            key={rec.employee._id}
+                            style={{
+                              display: 'flex',
+                              justifyContent: 'space-between',
+                              alignItems: 'center',
+                              gap: 8,
+                              padding: '6px 8px',
+                              borderRadius: 6,
+                              background: selected ? '#dcfce7' : '#ffffff',
+                              border: `1px solid ${selected ? '#22c55e' : '#e2e8f0'}`,
+                              fontSize: 11
+                            }}
+                          >
+                            <div>
+                              <strong>{rec.employee.name}</strong> ({rec.employee.department} · Score: <strong>{rec.score}/100</strong>)
+                              <div style={{ color: '#475569', marginTop: 2 }}>{rec.reasons.slice(0, 2).join(' · ')}</div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setNewAssignedTo(rec.employee._id);
+                                setAssignmentMode('smart_recommended');
+                                setAssignmentScore(rec.score);
+                                setAssignmentReason(rec.reasons.join('; '));
+                              }}
+                              style={{
+                                padding: '4px 8px',
+                                borderRadius: 4,
+                                border: 'none',
+                                background: selected ? '#16a34a' : '#2563eb',
+                                color: '#ffffff',
+                                fontWeight: 700,
+                                fontSize: 11,
+                                cursor: 'pointer'
+                              }}
+                            >
+                              {selected ? '✓ Selected' : 'Select'}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div style={{ fontSize: 11, color: '#15803d' }}>
+                      Click 'Recommend Best Fit' to rank available employees by skills, workload, priority, and historical completion.
                     </div>
                   )}
                 </div>

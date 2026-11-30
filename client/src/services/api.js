@@ -166,7 +166,8 @@ export const markNotificationRead      = (id) => API.put(`/notifications/${id}/r
 export const markAllNotificationsRead  = () => API.put('/notifications/read-all');
 
 // ── AI Analyst ───────────────────────────────────────────
-export const askAIAnalyst     = (query, context) => API.post('/ai/analyze', { query, context });
+export const askAIAnalyst     = (query, context, extra = {}) => API.post('/ai/analyze', { query, context, ...extra });
+export const getAICapabilities = () => API.get('/ai/capabilities');
 
 // ── Real Attendance Management ────────────────────────────
 export const checkInAttendance         = (data) => API.post('/attendance/check-in', data);
@@ -209,5 +210,11 @@ export const getMLModelMetrics         = () => API.get('/ml/metrics');
 export const refreshAuthToken          = () => API.post('/auth/refresh');
 export const logoutUser                = () => API.post('/auth/logout');
 export const getAuditLogs              = (params) => API.get('/employees/audit-logs', { params });
+
+// ── SWMI Phase 4 Smart Assignment & Admin Intelligence ────
+export const recommendTaskAssignee     = (data) => API.post('/tasks/recommend-assignee', data);
+export const assignTaskSmart           = (id, data) => API.post(`/tasks/${id}/assign`, data);
+export const getTaskAssignmentHistory  = (id) => API.get(`/tasks/${id}/assignment-history`);
+export const getAdminOverview          = () => API.get('/analytics/admin-overview');
 
 export default API;

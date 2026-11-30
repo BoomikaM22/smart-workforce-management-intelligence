@@ -770,3 +770,246 @@ exports.getPrintableReportPayload = async (req, res) => {
   }
 };
 
+/**
+ * 8. Phase 4 Advanced Admin Intelligence Overview
+ * GET /api/analytics/admin-overview
+ * Strictly real backend aggregations — zero hardcoded demonstration numbers.
+ */
+exports.getAdminOverview = async (req, res) => {
+  try {
+    const NotificationLog = require('../models/NotificationLog');
+    const AuditLog = require('../models/AuditLog');
+    const aiAssistantService = require('../services/aiAssistantService');
+
+    const todayStr = new Date().toISOString().split('T')[0];
+    const recent7Days = [];
+    for (let i = 6; i >= 0; i--) {
+      recent7Days.push(new Date(Date.now() - i * 86400000).toISOString().split('T')[0]);
+    }
+
+    const [
+      empStatusAgg,
+      taskStatsAgg,
+      todayAttAgg,
+      attTrendAgg,
+      deptAgg,
+      workloadAgg,
+      leaveStatusAgg,
+      leaveTypeAgg,
+      recentNotifications,
+      unreadNotificationsCount,
+      recentAuditLogs
+    ] = await Promise.all([
+      Employee.aggregate([
+        {
+          $group: {
+            _id: null,
+            total: { $sum: 1 },
+            active: { $sum: { $cond: [{ $eq: ['$status', 'active'] }, 1, 0] } },
+            inactive: { $sum: { $cond: [{ $eq: ['$status', 'inactive'] }, 1, 0] } },
+            onBreak: { $sum: { $cond: [{ $eq: ['$status', 'break'] }, 1, 0] } },
+            disabled: { $sum: { $cond: [{ $in: ['$status', ['disabled', 'terminated']] }, 1, 0] } },
+            avgProductivity: { $avg: '$productivityScore' }
+          }
+        }
+      ]),
+      Task.aggregate([
+        {
+          $group: {
+            _id: null,
+            total: { $sum: 1 },
+            completed: { $sum: { $cond: [{ $eq: ['$status', 'completed'] }, 1, 0] } },
+            pending: { $sum: { $cond: [{ $eq: ['$status', 'pending'] }, 1, 0] } },
+            inProgress: { $sum: { $cond: [{ $eq: ['$status', 'in-progress'] }, 1, 0] } },
+            overdue: { $sum: { $cond: [{ $eq: ['$status', 'overdue'] }, 1, 0] } },
+            highPriority: { $sum: { $cond: [{ $eq: ['$priority', 'high'] }, 1, 0] } },
+            mediumPriority: { $sum: { $cond: [{ $eq: ['$priority', 'medium'] }, 1, 0] } },
+            lowPriority: { $sum: { $cond: [{ $eq: ['$priority', 'low'] }, 1, 0] } }
+          }
+        }
+      ]),
+      Attendance.aggregate([
+        { $match: { attendanceDate: todayStr } },
+        {
+          $group: {
+            _id: null,
+            present: { $sum: 1 },
+            late: { $sum: { $cond: [{ $gt: ['$lateArrivalMinutes', 0] }, 1, 0] } },
+            totalMinutes: { $sum: '$totalWorkingMinutes' }
+          }
+        }
+      ]),
+      Attendance.aggregate([
+        { $match: { attendanceDate: { $in: recent7Days } } },
+        {
+          $group: {
+            _id: '$attendanceDate',
+            present: { $sum: 1 },
+            late: { $sum: { $cond: [{ $gt: ['$lateArrivalMinutes', 0] }, 1, 0] } },
+            totalMinutes: { $sum: '$totalWorkingMinutes' }
+          }
+        },
+        { $sort: { _id: 1 } }
+      ]),
+      Employee.aggregate([
+        { $match: { status: { $nin: ['disabled', 'terminated'] } } },
+        {
+          $group: {
+            _id: '$department',
+            headcount: { $sum: 1 },
+            activeCount: { $sum: { $cond: [{ $eq: ['$status', 'active'] }, 1, 0] } },
+            avgProductivity: { $avg: '$productivityScore' },
+            tasksDone: { $sum: '$tasksDone' },
+            tasksAssigned: { $sum: '$tasksAssigned' }
+          }
+        },
+        { $sort: { headcount: -1 } },
+        { $limit: 12 }
+      ]),
+      Task.aggregate([
+        { $match: { status: { $in: ['pending', 'in-progress', 'overdue'] }, assignedTo: { $ne: null } } },
+        { $group: { _id: '$assignedTo', activeTasks: { $sum: 1 } } },
+        {
+          $bucket: {
+            groupBy: '$activeTasks',
+            boundaries: [1, 3, 5, 100000],
+            default: '5+ Tasks (High)',
+            output: { count: { $sum: 1 } }
+          }
+        }
+      ]),
+      Leave.aggregate([
+        { $group: { _id: '$status', count: { $sum: 1 } } }
+      ]),
+      Leave.aggregate([
+        { $group: { _id: '$leaveType', count: { $sum: 1 } } }
+      ]),
+      NotificationLog.find()
+        .sort({ createdAt: -1 })
+        .limit(8)
+        .select('title message type read createdAt department')
+        .lean(),
+      NotificationLog.countDocuments({ read: false }),
+      AuditLog.find()
+        .sort({ timestamp: -1 })
+        .limit(6)
+        .select('action actorName actorRole status description timestamp')
+        .lean()
+    ]);
+
+    const wf = empStatusAgg[0] || { total: 0, active: 0, inactive: 0, onBreak: 0, disabled: 0, avgProductivity: 0 };
+    const ts = taskStatsAgg[0] || { total: 0, completed: 0, pending: 0, inProgress: 0, overdue: 0, highPriority: 0, mediumPriority: 0, lowPriority: 0 };
+    const attToday = todayAttAgg[0] || { present: 0, late: 0, totalMinutes: 0 };
+
+    const attMap = new Map(attTrendAgg.map(r => [r._id, r]));
+    const attendanceTrend = recent7Days.map(d => {
+      const m = attMap.get(d);
+      return {
+        date: d,
+        present: m ? m.present : 0,
+        late: m ? m.late : 0,
+        hoursWorked: m ? Number(((m.totalMinutes || 0) / 60).toFixed(1)) : 0
+      };
+    });
+
+    const departments = deptAgg.map(d => ({
+      department: d._id || 'Unassigned',
+      headcount: d.headcount,
+      activeCount: d.activeCount,
+      avgProductivity: Number((d.avgProductivity || 0).toFixed(1)),
+      tasksDone: d.tasksDone || 0,
+      tasksAssigned: d.tasksAssigned || 0,
+      completionRatePct: d.tasksAssigned > 0 ? Number(((d.tasksDone / d.tasksAssigned) * 100).toFixed(1)) : 0
+    }));
+
+    const bucketLabels = { 1: '1–2 Active Tasks', 3: '3–4 Active Tasks', 5: '5+ Tasks (High Load)', '5+ Tasks (High)': '5+ Tasks (High Load)' };
+    const workloadDistribution = workloadAgg.map(b => ({
+      bucket: bucketLabels[b._id] || `${b._id}+ Tasks`,
+      employees: b.count
+    }));
+
+    const leaveSummary = { Pending: 0, Approved: 0, Rejected: 0, Cancelled: 0 };
+    for (const row of leaveStatusAgg) {
+      if (row._id) leaveSummary[row._id] = row.count;
+    }
+
+    const leaveByType = leaveTypeAgg.map(r => ({
+      type: r._id || 'Other',
+      count: r.count
+    }));
+
+    const completionRatePct = ts.total > 0 ? Number(((ts.completed / ts.total) * 100).toFixed(1)) : 0;
+
+    // Grounded AI-derived operational insights strictly from live data
+    const aiInsights = [];
+    if (wf.total > 0) {
+      const activePct = ((wf.active / wf.total) * 100).toFixed(1);
+      aiInsights.push(`Workforce availability: ${wf.active.toLocaleString()} of ${wf.total.toLocaleString()} employees (${activePct}%) are currently active; average productivity is ${Number((wf.avgProductivity || 0).toFixed(1))}/100.`);
+    }
+    if (ts.overdue > 0) {
+      aiInsights.push(`Task risk alert: ${ts.overdue.toLocaleString()} overdue task(s) and ${ts.highPriority.toLocaleString()} high-priority task(s) require attention.`);
+    } else if (ts.total > 0) {
+      aiInsights.push(`Task health: ${completionRatePct}% overall completion rate across ${ts.total.toLocaleString()} tracked tasks.`);
+    }
+    if (leaveSummary.Pending > 0) {
+      aiInsights.push(`Leave queue: ${leaveSummary.Pending} pending leave request(s) awaiting manager/admin review.`);
+    }
+    if (departments.length > 0) {
+      const topDept = departments.slice().sort((a, b) => b.avgProductivity - a.avgProductivity)[0];
+      aiInsights.push(`Top performing department: ${topDept.department} (${topDept.avgProductivity}/100 avg productivity across ${topDept.headcount.toLocaleString()} staff).`);
+    }
+
+    const providerStatus = aiAssistantService.getProviderStatus();
+
+    res.json({
+      success: true,
+      generatedAt: new Date().toISOString(),
+      workforce: {
+        totalEmployees: wf.total,
+        activeEmployees: wf.active,
+        inactiveEmployees: wf.inactive,
+        breakEmployees: wf.onBreak,
+        disabledEmployees: wf.disabled,
+        avgProductivityScore: Number((wf.avgProductivity || 0).toFixed(1))
+      },
+      attendance: {
+        todayPresent: attToday.present,
+        todayLate: attToday.late,
+        todayWorkingHours: Number(((attToday.totalMinutes || 0) / 60).toFixed(1)),
+        recent7Days: attendanceTrend
+      },
+      tasks: {
+        totalTasks: ts.total,
+        completedTasks: ts.completed,
+        pendingTasks: ts.pending,
+        inProgressTasks: ts.inProgress,
+        overdueTasks: ts.overdue,
+        completionRatePct,
+        priorityBreakdown: [
+          { name: 'High', value: ts.highPriority },
+          { name: 'Medium', value: ts.mediumPriority },
+          { name: 'Low', value: ts.lowPriority }
+        ]
+      },
+      departments,
+      workloadDistribution,
+      leaves: {
+        ...leaveSummary,
+        byType: leaveByType
+      },
+      aiInsights: {
+        provider: providerStatus.provider,
+        externalConfigured: providerStatus.externalConfigured,
+        items: aiInsights
+      },
+      notifications: {
+        unreadCount: unreadNotificationsCount,
+        recent: recentNotifications
+      },
+      auditSummary: recentAuditLogs
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+};
+

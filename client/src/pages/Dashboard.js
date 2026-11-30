@@ -14,6 +14,7 @@ import {
   Tooltip
 } from 'recharts';
 import { getDashboardStats } from '../services/api';
+import AdminIntelligenceDashboard from './AdminIntelligenceDashboard';
 
 const COLORS = {
   blue: '#2563eb',
@@ -51,6 +52,11 @@ const CustomTooltip = ({ active, payload, label, unit = '' }) => {
 };
 
 const Dashboard = () => {
+  const currentUser = (() => {
+    try { return JSON.parse(localStorage.getItem('emp_user') || '{}'); } catch { return {}; }
+  })();
+  const isAdminUser = !!currentUser.isAdmin || String(currentUser.role || '').toLowerCase() === 'admin';
+
   const [stats, setStats]         = useState(null);
   const [loading, setLoading]     = useState(true);
   const [error, setError]         = useState(null);
@@ -77,8 +83,14 @@ const Dashboard = () => {
   }, [timeframe]);
 
   useEffect(() => {
-    fetchStats(timeframe);
-  }, [fetchStats, timeframe]);
+    if (!isAdminUser) {
+      fetchStats(timeframe);
+    }
+  }, [fetchStats, timeframe, isAdminUser]);
+
+  if (isAdminUser) {
+    return <AdminIntelligenceDashboard />;
+  }
 
   const handleTimeframeChange = (newTf) => {
     setTimeframe(newTf);

@@ -1,6 +1,6 @@
 const express = require('express');
 const router = express.Router();
-const { protect } = require('../middleware/auth');
+const { protect, adminOnly } = require('../middleware/auth');
 const {
   getDashboardAnalytics,
   getDepartmentAnalytics,
@@ -8,12 +8,14 @@ const {
   getLeaveAnalytics,
   getWorkforceInsights,
   exportReportCSV,
-  getPrintableReportPayload
+  getPrintableReportPayload,
+  getAdminOverview
 } = require('../controllers/analyticsController');
 
 // All analytics require authentication
 router.use(protect);
 
+router.get('/admin-overview', adminOnly, getAdminOverview);
 router.get('/dashboard', getDashboardAnalytics);
 router.get('/departments', getDepartmentAnalytics);
 router.get('/attendance', getAttendanceAnalytics);

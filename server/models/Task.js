@@ -39,7 +39,24 @@ const TaskSchema = new mongoose.Schema({
   mlPredictedHours:   { type: Number },
   mlPlanningWindow:   [{ type: Number }],
   mlPredictionModel:  { type: String },
+
+  // Phase 4 Smart Task Assignment & Audit History
+  requiredSkills:     [{ type: String, trim: true }],
+  assignmentHistory:  [{
+    employeeId:     { type: mongoose.Schema.Types.ObjectId, ref: 'Employee' },
+    employeeName:   { type: String },
+    assignedBy:     { type: mongoose.Schema.Types.ObjectId, ref: 'Employee' },
+    assignedByName: { type: String },
+    mode:           { type: String, enum: ['smart_recommended', 'manager_override', 'manual', 'approved'], default: 'manual' },
+    score:          { type: Number },
+    reason:         { type: String },
+    timestamp:      { type: Date, default: Date.now },
+  }],
 }, { timestamps: true });
+
+TaskSchema.index({ assignedTo: 1, status: 1 });
+TaskSchema.index({ department: 1, status: 1 });
+TaskSchema.index({ project: 1 });
 
 // Auto-mark overdue
 TaskSchema.pre('save', function (next) {
