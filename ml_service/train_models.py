@@ -129,18 +129,40 @@ def train_task_duration_models():
     train_df = df.iloc[:split_idx].copy()
     test_df = df.iloc[split_idx:].copy()
 
-    # Calculate project-level historical baseline on TRAIN set only (no leakage into test)
-    project_stats = train_df.groupby("project_id")["elapsed_hours"].agg(["mean", "median", "count"]).to_dict("index")
-    global_median = float(train_df["elapsed_hours"].median())
-    global_mean = float(train_df["elapsed_hours"].mean())
+    # Phase 2.2 Remediation: Strictly temporal, expanding-window past project priors
+    # Eliminates within-train lookahead leakage by conditioning task i strictly on past tasks j < i
+    print("Computing strictly temporal, expanding-window past project priors (zero lookahead leakage)...")
+    proj_history = defaultdict(list)
+    global_history = []
+    train_priors = []
 
-    def get_proj_prior(proj_id):
-        if proj_id in project_stats:
-            return float(project_stats[proj_id]["median"])
-        return global_median
+    for _, row in train_df.iterrows():
+        p = row["project_id"]
+        hist = proj_history[p]
+        if len(hist) >= 3:
+            prior = float(np.median(hist))
+        elif len(global_history) > 0:
+            prior = float(np.median(global_history[-500:]))
+        else:
+            prior = 6.75  # Initial global dataset median prior
+        train_priors.append(prior)
+        proj_history[p].append(row["elapsed_hours"])
+        global_history.append(row["elapsed_hours"])
 
-    train_df["proj_median_prior"] = train_df["project_id"].apply(get_proj_prior)
-    test_df["proj_median_prior"] = test_df["project_id"].apply(get_proj_prior)
+    train_df["proj_median_prior"] = train_priors
+
+    final_global_median = float(np.median(global_history))
+    final_proj_medians = {p: float(np.median(vals)) for p, vals in proj_history.items() if len(vals) >= 3}
+
+    test_priors = []
+    for _, row in test_df.iterrows():
+        p = row["project_id"]
+        if p in final_proj_medians:
+            test_priors.append(final_proj_medians[p])
+        else:
+            test_priors.append(final_global_median)
+
+    test_df["proj_median_prior"] = test_priors
 
     # Engineered feature matrix
     feature_cols = [
@@ -228,8 +250,8 @@ def train_task_duration_models():
         "test_samples": len(X_test),
         "trained_at": datetime.utcnow().isoformat() + "Z",
         "global_baselines": {
-            "median_hours": round(global_median, 2),
-            "mean_hours": round(global_mean, 2)
+            "median_hours": round(final_global_median, 2),
+            "mean_hours": round(float(np.mean(global_history)), 2)
         }
     }
 
@@ -237,10 +259,10 @@ def train_task_duration_models():
         json.dump(evaluation_report, f, indent=2)
 
     # Save Project Baselines for cold-start inference lookup
-    simplified_proj_stats = {k: round(v["median"], 2) for k, v in list(project_stats.items())[:5000]}
+    simplified_proj_stats = {k: round(v, 2) for k, v in list(final_proj_medians.items())[:5000]}
     with open(os.path.join(MODELS_DIR, "project_baseline_stats.json"), "w") as f:
         json.dump({
-            "global_median": round(global_median, 2),
+            "global_median": round(final_global_median, 2),
             "projects": simplified_proj_stats
         }, f, indent=2)
 

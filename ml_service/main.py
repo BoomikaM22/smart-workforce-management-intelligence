@@ -78,19 +78,20 @@ def load_models():
 
 # ── Schemas ──────────────────────────────────────────────────────────────────
 class TaskDurationRequest(BaseModel):
-    task_title: Optional[str] = "Untitled Task"
+    task_title: Optional[str] = Field(default="Untitled Task", description="Administrative tracking label (does not alter regression feature vector)")
     planned_hours: float = Field(default=0.0, ge=0.0, description="Planned or estimated duration in hours")
-    project_id: Optional[str] = None
-    is_container: bool = False
-    has_parent: bool = False
-    department: Optional[str] = "Engineering"
+    project_id: Optional[str] = Field(default=None, description="Project identifier to look up historical completion priors")
+    is_container: bool = Field(default=False, description="Whether task is an aggregate/milestone container")
+    has_parent: bool = Field(default=False, description="Whether task is a subtask of another task")
+    department: Optional[str] = Field(default="Engineering", description="Departmental organizational scope")
 
 class TaskDurationResponse(BaseModel):
     task_title: str
     predicted_duration_hours: float
     predicted_duration_minutes: int
     unit: str = "hours"
-    confidence_interval_hours: List[float]
+    confidence_interval_hours: List[float] = Field(description="Nominal planning range [lower, upper] in hours (retained for backward compatibility)")
+    planning_range_hours: Optional[List[float]] = Field(default=None, description="Nominal planning range [lower, upper] in hours based on expected completion variance")
     model_name: str
     model_version: str
     is_cold_start_fallback: bool
@@ -185,18 +186,21 @@ def predict_task_duration(req: TaskDurationRequest):
     pred_hours = max(0.25, round(raw_pred, 2))
     pred_minutes = int(round(pred_hours * 60))
 
-    # Standard confidence interval derived from model MAE (~15h on long tasks, tighter on short)
+    # Nominal planning range derived from expected completion variance (~15h on long tasks, tighter on short)
+    # Note: Represents nominal planning spread based on model MAE; empirical coverage on heavy-tailed test tasks is ~18%
     mae = registry["task_report"]["evaluation_metrics"][registry["task_report"]["champion_model"]]["MAE_hours"]
     error_margin = max(0.5, round(min(mae * 0.4, pred_hours * 0.35), 2))
     ci_lower = max(0.25, round(pred_hours - error_margin, 2))
     ci_upper = round(pred_hours + error_margin, 2)
+    planning_range = [ci_lower, ci_upper]
 
     return TaskDurationResponse(
         task_title=req.task_title,
         predicted_duration_hours=pred_hours,
         predicted_duration_minutes=pred_minutes,
         unit="hours",
-        confidence_interval_hours=[ci_lower, ci_upper],
+        confidence_interval_hours=planning_range,
+        planning_range_hours=planning_range,
         model_name=registry["task_report"]["champion_model"],
         model_version="2.1.0",
         is_cold_start_fallback=is_fallback,

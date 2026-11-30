@@ -156,7 +156,7 @@ async function runTests() {
       typeof predictRes.body?.prediction?.predicted_duration_hours === 'number' && 
       predictRes.body.prediction.predicted_duration_hours > 0);
     assert('Response unit is explicitly "hours"', predictRes.body?.prediction?.unit === 'hours');
-    assert('Response contains confidence interval [lower, upper] in hours', 
+    assert('Response contains nominal planning range [lower, upper] in hours', 
       Array.isArray(predictRes.body?.prediction?.confidence_interval_hours) &&
       predictRes.body.prediction.confidence_interval_hours.length === 2 &&
       predictRes.body.prediction.confidence_interval_hours[1] >= predictRes.body.prediction.confidence_interval_hours[0]);

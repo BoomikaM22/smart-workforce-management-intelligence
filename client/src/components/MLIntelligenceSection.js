@@ -156,9 +156,12 @@ const MLIntelligenceSection = ({ department = 'Engineering' }) => {
 
           <form onSubmit={handlePredict} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             <div>
-              <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: '#334155', marginBottom: 4 }}>
+              <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: '#334155', marginBottom: 2 }}>
                 Task Title / Description
               </label>
+              <span style={{ display: 'block', fontSize: 11, color: '#64748b', marginBottom: 6 }}>
+                Organizational tracking label (ML duration inference is computed from planned hours, task structure, and project telemetry)
+              </span>
               <input
                 type="text"
                 value={taskTitle}
@@ -290,7 +293,7 @@ const MLIntelligenceSection = ({ department = 'Engineering' }) => {
               </div>
 
               <div style={{ fontSize: 12, color: '#475569', marginBottom: 6 }}>
-                <strong>Estimated Range (95% CI):</strong> {prediction.confidence_interval_hours[0]}h – {prediction.confidence_interval_hours[1]}h
+                <strong>Estimated Planning Window (Expected Variance):</strong> {prediction.confidence_interval_hours[0]}h – {prediction.confidence_interval_hours[1]}h
               </div>
 
               {prediction.fallback_reason && (
