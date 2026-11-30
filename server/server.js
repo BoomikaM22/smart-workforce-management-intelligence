@@ -23,31 +23,8 @@ const managerRoutes    = require('./routes/managerRoutes');
 const mlRoutes         = require('./routes/mlRoutes');
 const aiRoutes         = require('./routes/aiRoutes');
 
-const jwt       = require('jsonwebtoken');
 const Employee  = require('./models/Employee');
 const { verifyToken } = require('./config/jwtConfig');
-
-// ── Auth Middleware ───────────────────────────────────────────────────────────
-const protect = async (req, res, next) => {
-  const token = req.headers.authorization?.split(' ')[1];
-  if (!token) return res.status(401).json({ message: 'No token provided.' });
-  try {
-    const decoded = verifyToken(token);
-    req.user = await Employee.findById(decoded.id).select('-password');
-    if (!req.user) return res.status(401).json({ message: 'User not found.' });
-    if (req.user.status === 'disabled' || req.user.status === 'terminated') {
-      return res.status(403).json({ message: 'Account is deactivated or disabled. Please contact an administrator.' });
-    }
-    next();
-  } catch {
-    res.status(401).json({ message: 'Invalid or expired token.' });
-  }
-};
-
-// Attach middleware to routes
-const empRouter  = require('./routes/employeeRoutes');
-const taskRouter = require('./routes/taskRoutes');
-const actRouter  = require('./routes/activityRoutes');
 
 // ── App Setup & CORS Resolver ─────────────────────────────────────────────────
 const app    = express();
@@ -143,6 +120,8 @@ app.use((req, res, next) => {
 });
 
 // ── Rate Limiter Middleware (Phase 7 Protection) ──────────────────────────────
+// ARCHITECTURAL NOTE: In-process Map rate limiter is suitable for single-instance
+// deployments. Horizontal multi-instance scaling requires a shared Redis store.
 const rateLimitMap = new Map();
 const rateLimiter = (windowMs = 60000, maxRequests = 200) => (req, res, next) => {
   const ip = req.ip || req.connection?.remoteAddress || '127.0.0.1';

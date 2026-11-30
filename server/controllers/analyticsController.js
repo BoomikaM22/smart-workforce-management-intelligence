@@ -5,6 +5,36 @@ const Attendance = require('../models/Attendance');
 const Leave = require('../models/Leave');
 const LeavePolicy = require('../models/LeavePolicy');
 const WorkSchedule = require('../models/WorkSchedule');
+const { isAdmin, isManager } = require('../middleware/auth');
+
+function resolveDepartmentScope(req) {
+  const requestedDept = req.query?.department && req.query.department !== 'all'
+    ? String(req.query.department).trim()
+    : null;
+
+  if (requestedDept && (requestedDept.startsWith('$') || requestedDept.includes('.'))) {
+    const err = new Error('Invalid department filter.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  if (isAdmin(req.user)) {
+    return requestedDept; // null means org-wide
+  }
+
+  if (isManager(req.user)) {
+    if (requestedDept && req.user.department && requestedDept !== req.user.department) {
+      const err = new Error(`Forbidden: Managers can only access analytics for their own department (${req.user.department}).`);
+      err.statusCode = 403;
+      throw err;
+    }
+    return req.user.department;
+  }
+
+  const err = new Error('Forbidden: Analytics access requires Manager or Administrator role.');
+  err.statusCode = 403;
+  throw err;
+}
 
 // In-memory cache for high-volume analytics queries (2 minute TTL)
 const analyticsCache = new Map();
@@ -28,11 +58,16 @@ const setCache = (key, data) => {
  */
 exports.getDashboardAnalytics = async (req, res) => {
   try {
-    const cacheKey = 'analytics_dashboard';
+    const deptScope = resolveDepartmentScope(req);
+    const cacheKey = `analytics_dashboard_${deptScope || 'ALL'}`;
     const cached = getCached(cacheKey);
     if (cached) return res.json(cached);
 
     const db = mongoose.connection.db;
+    const empBase = deptScope ? { department: deptScope } : {};
+    const attBase = deptScope ? { department: deptScope } : {};
+    const leaveBase = deptScope ? { department: deptScope } : {};
+    const taskBase = deptScope ? { department: deptScope } : {};
 
     // Parallel aggregate queries
     const [
@@ -48,22 +83,22 @@ exports.getDashboardAnalytics = async (req, res) => {
       approvedLeavesCount,
       pendingLeavesCount
     ] = await Promise.all([
-      db.collection('employees').estimatedDocumentCount(),
-      db.collection('employees').countDocuments({ status: 'active' }),
-      db.collection('employees').countDocuments({ status: 'inactive' }),
-      db.collection('employees').countDocuments({ status: 'break' }),
-      db.collection('employees').countDocuments({ isSyntheticAccount: false, isSyntheticProfile: false }),
-      db.collection('tasks').estimatedDocumentCount(),
+      deptScope ? db.collection('employees').countDocuments(empBase) : db.collection('employees').estimatedDocumentCount(),
+      db.collection('employees').countDocuments({ ...empBase, status: 'active' }),
+      db.collection('employees').countDocuments({ ...empBase, status: 'inactive' }),
+      db.collection('employees').countDocuments({ ...empBase, status: 'break' }),
+      db.collection('employees').countDocuments({ ...empBase, isSyntheticAccount: false, isSyntheticProfile: false }),
+      deptScope ? db.collection('tasks').countDocuments(taskBase) : db.collection('tasks').estimatedDocumentCount(),
       db.collection('projects').estimatedDocumentCount(),
       db.collection('activities').estimatedDocumentCount(),
-      Attendance.countDocuments(),
-      Leave.countDocuments({ status: 'Approved' }),
-      Leave.countDocuments({ status: 'Pending' })
+      Attendance.countDocuments(attBase),
+      Leave.countDocuments({ ...leaveBase, status: 'Approved' }),
+      Leave.countDocuments({ ...leaveBase, status: 'Pending' })
     ]);
 
     // Live attendances from today
     const todayStr = new Date().toISOString().split('T')[0];
-    const todayAttendances = await Attendance.find({ attendanceDate: todayStr });
+    const todayAttendances = await Attendance.find({ ...attBase, attendanceDate: todayStr });
     const presentToday = todayAttendances.length;
     const lateToday = todayAttendances.filter(a => a.lateArrivalMinutes > 0).length;
     const totalTodayWorkingMins = todayAttendances.reduce((acc, a) => acc + (a.totalWorkingMinutes || 0), 0);
@@ -76,7 +111,7 @@ exports.getDashboardAnalytics = async (req, res) => {
     }
 
     const attendanceTrendDocs = await Attendance.aggregate([
-      { $match: { attendanceDate: { $in: recent7Days } } },
+      { $match: { ...attBase, attendanceDate: { $in: recent7Days } } },
       {
         $group: {
           _id: '$attendanceDate',
@@ -154,7 +189,7 @@ exports.getDashboardAnalytics = async (req, res) => {
     setCache(cacheKey, payload);
     res.json(payload);
   } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
+    res.status(err.statusCode || 500).json({ success: false, message: err.message });
   }
 };
 
@@ -164,12 +199,16 @@ exports.getDashboardAnalytics = async (req, res) => {
  */
 exports.getDepartmentAnalytics = async (req, res) => {
   try {
+    const deptScope = resolveDepartmentScope(req);
     const { startDate, endDate } = req.query;
     const db = mongoose.connection.db;
 
+    const empMatch = { isSyntheticAccount: false, isSyntheticProfile: false };
+    if (deptScope) empMatch.department = deptScope;
+
     // Aggregate department stats
     const departments = await db.collection('employees').aggregate([
-      { $match: { isSyntheticAccount: false, isSyntheticProfile: false } },
+      { $match: empMatch },
       {
         $group: {
           _id: '$department',
@@ -252,7 +291,7 @@ exports.getDepartmentAnalytics = async (req, res) => {
       departments: result
     });
   } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
+    res.status(err.statusCode || 500).json({ success: false, message: err.message });
   }
 };
 
@@ -262,15 +301,19 @@ exports.getDepartmentAnalytics = async (req, res) => {
  */
 exports.getAttendanceAnalytics = async (req, res) => {
   try {
-    const { startDate, endDate, department } = req.query;
+    const deptScope = resolveDepartmentScope(req);
+    const { startDate, endDate } = req.query;
 
     const filter = {};
-    if (department && department !== 'all') filter.department = department;
+    if (deptScope) filter.department = deptScope;
     if (startDate || endDate) {
       filter.attendanceDate = {};
       if (startDate) filter.attendanceDate.$gte = startDate;
       if (endDate) filter.attendanceDate.$lte = endDate;
     }
+
+    const correctionFilter = { correctionStatus: { $in: ['pending', 'approved', 'rejected'] } };
+    if (deptScope) correctionFilter.department = deptScope;
 
     const [
       totalSessions,
@@ -279,7 +322,7 @@ exports.getAttendanceAnalytics = async (req, res) => {
     ] = await Promise.all([
       Attendance.countDocuments(filter),
       Attendance.find(filter).sort({ attendanceDate: 1 }),
-      Attendance.find({ correctionStatus: { $in: ['pending', 'approved', 'rejected'] } })
+      Attendance.find(correctionFilter)
     ]);
 
     let onTimeCount = 0;
@@ -357,7 +400,7 @@ exports.getAttendanceAnalytics = async (req, res) => {
       dailyTrends
     });
   } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
+    res.status(err.statusCode || 500).json({ success: false, message: err.message });
   }
 };
 
@@ -367,8 +410,12 @@ exports.getAttendanceAnalytics = async (req, res) => {
  */
 exports.getLeaveAnalytics = async (req, res) => {
   try {
-    const { year = new Date().getFullYear(), department } = req.query;
-    const yr = parseInt(year);
+    const deptScope = resolveDepartmentScope(req);
+    const { year = new Date().getFullYear() } = req.query;
+    const yr = parseInt(year, 10);
+    if (isNaN(yr) || yr < 2000 || yr > 2100) {
+      return res.status(400).json({ success: false, message: 'Invalid year parameter.' });
+    }
 
     const filter = {
       startDate: {
@@ -376,7 +423,7 @@ exports.getLeaveAnalytics = async (req, res) => {
         $lte: new Date(yr, 11, 31, 23, 59, 59)
       }
     };
-    if (department && department !== 'all') filter.department = department;
+    if (deptScope) filter.department = deptScope;
 
     const allLeaves = await Leave.find(filter).populate('leavePolicy', 'name code isPaid');
 
@@ -453,7 +500,7 @@ exports.getLeaveAnalytics = async (req, res) => {
       heatmap
     });
   } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
+    res.status(err.statusCode || 500).json({ success: false, message: err.message });
   }
 };
 
@@ -464,14 +511,17 @@ exports.getLeaveAnalytics = async (req, res) => {
  */
 exports.getWorkforceInsights = async (req, res) => {
   try {
+    const deptScope = resolveDepartmentScope(req);
     const db = mongoose.connection.db;
     const now = new Date();
 
     const insights = [];
 
     // INSIGHT 1: Uneven Task Allocation Variance
+    const taskMatch = { status: { $ne: 'completed' } };
+    if (deptScope) taskMatch.department = deptScope;
     const empTaskCounts = await Task.aggregate([
-      { $match: { status: { $ne: 'completed' } } },
+      { $match: taskMatch },
       { $group: { _id: '$assignedTo', openTasks: { $sum: 1 } } }
     ]);
 
@@ -611,7 +661,7 @@ exports.getWorkforceInsights = async (req, res) => {
       insights
     });
   } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
+    res.status(err.statusCode || 500).json({ success: false, message: err.message });
   }
 };
 
@@ -726,7 +776,7 @@ exports.exportReportCSV = async (req, res) => {
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
     res.status(200).send(csvContent);
   } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
+    res.status(err.statusCode || 500).json({ success: false, message: err.message });
   }
 };
 
@@ -736,14 +786,24 @@ exports.exportReportCSV = async (req, res) => {
  */
 exports.getPrintableReportPayload = async (req, res) => {
   try {
-    const { reportType = 'workforce_executive', department, startDate, endDate } = req.query;
+    const deptScope = resolveDepartmentScope(req);
+    const { reportType = 'workforce_executive', startDate, endDate } = req.query;
     const nowStr = new Date().toISOString();
 
+    const empFilter = { isSyntheticAccount: false, isSyntheticProfile: false };
+    const attFilter = {};
+    const leaveFilter = { status: 'Approved' };
+    if (deptScope) {
+      empFilter.department = deptScope;
+      attFilter.department = deptScope;
+      leaveFilter.department = deptScope;
+    }
+
     const [totalEmps, activeEmps, totalAttendance, totalLeaves] = await Promise.all([
-      Employee.countDocuments({ isSyntheticAccount: false, isSyntheticProfile: false }),
-      Employee.countDocuments({ isSyntheticAccount: false, isSyntheticProfile: false, status: 'active' }),
-      Attendance.countDocuments(),
-      Leave.countDocuments({ status: 'Approved' })
+      Employee.countDocuments(empFilter),
+      Employee.countDocuments({ ...empFilter, status: 'active' }),
+      Attendance.countDocuments(attFilter),
+      Leave.countDocuments(leaveFilter)
     ]);
 
     const report = {
@@ -751,7 +811,7 @@ exports.getPrintableReportPayload = async (req, res) => {
       generatedAt: nowStr,
       generatedBy: req.user?.name || 'Authorized Supervisor',
       reportScope: {
-        department: department || 'All Departments',
+        department: deptScope || 'All Departments',
         dateRange: `${startDate || 'Earliest'} to ${endDate || 'Current'}`
       },
       executiveSummary: {
@@ -766,7 +826,7 @@ exports.getPrintableReportPayload = async (req, res) => {
 
     res.json({ success: true, report });
   } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
+    res.status(err.statusCode || 500).json({ success: false, message: err.message });
   }
 };
 
@@ -1009,7 +1069,7 @@ exports.getAdminOverview = async (req, res) => {
       auditSummary: recentAuditLogs
     });
   } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
+    res.status(err.statusCode || 500).json({ success: false, message: err.message });
   }
 };
 

@@ -216,12 +216,118 @@ exports.createTask = async (req, res) => {
   }
 };
 
+const ADMIN_MGR_UPDATABLE_FIELDS = new Set([
+  'title', 'description', 'priority', 'status', 'dueDate',
+  'plannedHours', 'project', 'isContainer', 'requiredSkills'
+]);
+const EMPLOYEE_UPDATABLE_FIELDS = new Set(['status']);
+const VALID_TASK_STATUSES = new Set(['pending', 'in-progress', 'completed']);
+const VALID_PRIORITIES = new Set(['low', 'medium', 'high']);
+
+function hasUnsafeOperators(obj) {
+  if (!obj || typeof obj !== 'object') return false;
+  for (const key of Object.keys(obj)) {
+    if (key.startsWith('$') || key.includes('.')) return true;
+    if (typeof obj[key] === 'object' && obj[key] !== null && hasUnsafeOperators(obj[key])) return true;
+  }
+  return false;
+}
+
+async function verifyTaskAccess(task, user) {
+  if (isAdmin(user)) return { allowed: true };
+  if (isManager(user)) {
+    let taskDept = task.department;
+    if (!taskDept && task.assignedTo) {
+      const assignee = await Employee.findById(task.assignedTo).select('department').lean();
+      taskDept = assignee?.department;
+    }
+    if (taskDept && user.department && taskDept !== user.department) {
+      return { allowed: false, message: `Forbidden: Managers can only access tasks in their own department (${user.department}).` };
+    }
+    return { allowed: true };
+  }
+  if (task.assignedTo && String(task.assignedTo) === String(user._id)) {
+    return { allowed: true };
+  }
+  return { allowed: false, message: 'Forbidden: Employees can only modify their own assigned tasks.' };
+}
+
 exports.updateTask = async (req, res) => {
   try {
-    const task = await Task.findByIdAndUpdate(req.params.id, req.body, { new: true })
-      .populate('assignedTo', 'name role');
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ message: 'Invalid task ID format.' });
+    }
+    if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+      return res.status(400).json({ message: 'Invalid request payload.' });
+    }
+    if (hasUnsafeOperators(req.body)) {
+      return res.status(400).json({ message: 'Unsafe query operators are not permitted in payload.' });
+    }
+
+    const task = await Task.findById(req.params.id);
     if (!task) return res.status(404).json({ message: 'Task not found.' });
-    res.json(task);
+
+    const access = await verifyTaskAccess(task, req.user);
+    if (!access.allowed) {
+      return res.status(403).json({ message: access.message });
+    }
+
+    const isPrivileged = isAdmin(req.user) || isManager(req.user);
+    const allowedSet = isPrivileged ? ADMIN_MGR_UPDATABLE_FIELDS : EMPLOYEE_UPDATABLE_FIELDS;
+
+    const incomingKeys = Object.keys(req.body);
+    if (incomingKeys.length === 0) {
+      return res.status(400).json({ message: 'No updatable fields provided.' });
+    }
+
+    const disallowedKeys = incomingKeys.filter(k => !allowedSet.has(k));
+    if (disallowedKeys.length > 0) {
+      return res.status(403).json({
+        message: `Forbidden: You are not permitted to modify protected or disallowed fields (${disallowedKeys.join(', ')}).`
+      });
+    }
+
+    const sanitizedUpdate = {};
+    for (const key of incomingKeys) {
+      const val = req.body[key];
+      if (key === 'status') {
+        if (!VALID_TASK_STATUSES.has(val)) {
+          return res.status(400).json({ message: 'Invalid task status value.' });
+        }
+        sanitizedUpdate.status = val;
+        if (val === 'completed' && !task.completedAt) {
+          sanitizedUpdate.completedAt = new Date();
+        }
+      } else if (key === 'priority') {
+        if (!VALID_PRIORITIES.has(val)) {
+          return res.status(400).json({ message: 'Invalid task priority value.' });
+        }
+        sanitizedUpdate.priority = val;
+      } else if (key === 'plannedHours') {
+        const num = Number(val);
+        if (isNaN(num) || num < 0) {
+          return res.status(400).json({ message: 'plannedHours must be a non-negative number.' });
+        }
+        sanitizedUpdate.plannedHours = num;
+      } else {
+        sanitizedUpdate[key] = val;
+      }
+    }
+
+    const updated = await Task.findByIdAndUpdate(
+      task._id,
+      { $set: sanitizedUpdate },
+      { new: true, runValidators: true }
+    ).populate('assignedTo', 'name role department');
+
+    await logAuditEvent(req, {
+      action: 'TASK_UPDATED',
+      targetModel: 'Task',
+      targetId: task._id,
+      description: `Task "${task.title}" updated fields [${incomingKeys.join(', ')}] by ${req.user.name}`
+    });
+
+    res.json(updated);
   } catch (err) {
     res.status(400).json({ message: err.message });
   }
@@ -229,17 +335,36 @@ exports.updateTask = async (req, res) => {
 
 exports.completeTask = async (req, res) => {
   try {
-    const task = await Task.findByIdAndUpdate(
-      req.params.id,
-      { status: 'completed', completedAt: new Date() },
-      { new: true }
-    );
-    if (!task) return res.status(404).json({ message: 'Task not found.' });
-
-    // Increment employee tasksDone counter
-    if (task.assignedTo) {
-      await Employee.findByIdAndUpdate(task.assignedTo, { $inc: { tasksDone: 1 } });
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ message: 'Invalid task ID format.' });
     }
+
+    const existing = await Task.findById(req.params.id);
+    if (!existing) return res.status(404).json({ message: 'Task not found.' });
+
+    const access = await verifyTaskAccess(existing, req.user);
+    if (!access.allowed) {
+      return res.status(403).json({ message: access.message });
+    }
+
+    const wasAlreadyCompleted = existing.status === 'completed';
+    const task = await Task.findByIdAndUpdate(
+      existing._id,
+      { $set: { status: 'completed', completedAt: existing.completedAt || new Date() } },
+      { new: true }
+    ).populate('assignedTo', 'name role department');
+
+    // Increment employee tasksDone counter only on transition to completed
+    if (!wasAlreadyCompleted && task.assignedTo) {
+      await Employee.findByIdAndUpdate(task.assignedTo._id || task.assignedTo, { $inc: { tasksDone: 1 } });
+    }
+
+    await logAuditEvent(req, {
+      action: 'TASK_COMPLETED',
+      targetModel: 'Task',
+      targetId: task._id,
+      description: `Task "${task.title}" marked completed by ${req.user.name}`
+    });
 
     res.json(task);
   } catch (err) {
@@ -249,12 +374,22 @@ exports.completeTask = async (req, res) => {
 
 exports.deleteTask = async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ message: 'Invalid task ID format.' });
+    }
+
     const task = await Task.findById(req.params.id);
     if (!task) return res.status(404).json({ message: 'Task not found.' });
 
-    // Authorization: only Admin, Manager, or task assigner can delete
-    if (!req.user.isAdmin && req.user.role !== 'Manager' && String(task.assignedBy) !== String(req.user._id)) {
-      return res.status(403).json({ message: 'Unauthorized to delete this task.' });
+    // Authorization: Admin, same-department Manager, or task assigner
+    if (!isAdmin(req.user)) {
+      if (isManager(req.user)) {
+        if (task.department && req.user.department && task.department !== req.user.department) {
+          return res.status(403).json({ message: 'Forbidden: Cannot delete tasks outside your department.' });
+        }
+      } else if (String(task.assignedBy) !== String(req.user._id)) {
+        return res.status(403).json({ message: 'Unauthorized to delete this task.' });
+      }
     }
 
     await Task.findByIdAndDelete(req.params.id);

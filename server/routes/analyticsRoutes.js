@@ -1,6 +1,6 @@
 const express = require('express');
 const router = express.Router();
-const { protect, adminOnly } = require('../middleware/auth');
+const { protect, adminOnly, managerOrAdmin } = require('../middleware/auth');
 const {
   getDashboardAnalytics,
   getDepartmentAnalytics,
@@ -16,13 +16,13 @@ const {
 router.use(protect);
 
 router.get('/admin-overview', adminOnly, getAdminOverview);
-router.get('/dashboard', getDashboardAnalytics);
-router.get('/departments', getDepartmentAnalytics);
-router.get('/attendance', getAttendanceAnalytics);
-router.get('/leaves', getLeaveAnalytics);
-router.get('/insights', getWorkforceInsights);
-router.get('/export/csv', exportReportCSV);
-router.get('/export/report', getPrintableReportPayload);
+router.get('/dashboard',      managerOrAdmin, getDashboardAnalytics);
+router.get('/departments',    managerOrAdmin, getDepartmentAnalytics);
+router.get('/attendance',     managerOrAdmin, getAttendanceAnalytics);
+router.get('/leaves',         managerOrAdmin, getLeaveAnalytics);
+router.get('/insights',       managerOrAdmin, getWorkforceInsights);
+router.get('/export/csv',     managerOrAdmin, exportReportCSV);
+router.get('/export/report',  managerOrAdmin, getPrintableReportPayload);
 
 module.exports = router;
 

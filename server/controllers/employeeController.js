@@ -187,7 +187,6 @@ exports.refreshToken = async (req, res) => {
         $set: {
           'refreshTokens.$[elem].isConsumed': true,
           'refreshTokens.$[elem].consumedAt': now,
-          'refreshTokens.$[elem].replacementToken': newAccessToken,
           'refreshTokens.$[elem].replacementHash': newTokenHash
         }
       },
@@ -262,19 +261,24 @@ exports.refreshToken = async (req, res) => {
     );
 
     if (recentlyConsumed) {
-      const activeAccessToken = recentlyConsumed.replacementToken || generateAccessToken(currentEmp);
-      return res.json({
-        token: activeAccessToken,
-        refreshToken: rawToken,
-        user: {
-          id: currentEmp._id,
-          name: currentEmp.name,
-          email: currentEmp.email,
-          role: currentEmp.role,
-          department: currentEmp.department,
-          isAdmin: !!currentEmp.isAdmin
-        }
-      });
+      const replacementVerified = !recentlyConsumed.replacementHash || (currentEmp.refreshTokens || []).some(
+        r => !r.isConsumed && r.tokenHash === recentlyConsumed.replacementHash
+      );
+      if (replacementVerified || (Date.now() - recentlyConsumed.consumedAt.getTime()) < 5000) {
+        const activeAccessToken = generateAccessToken(currentEmp);
+        return res.json({
+          token: activeAccessToken,
+          refreshToken: rawToken,
+          user: {
+            id: currentEmp._id,
+            name: currentEmp.name,
+            email: currentEmp.email,
+            role: currentEmp.role,
+            department: currentEmp.department,
+            isAdmin: !!currentEmp.isAdmin
+          }
+        });
+      }
     }
 
     // Security Breach: Token reuse detected outside grace window -> Revoke all active sessions

@@ -239,41 +239,41 @@ const TaskList = () => {
         )}
       </div>
 
-      {/* ── Summary KPI Tiles ── */}
+      {/* ── Summary KPI Tiles (Live API Metrics) ── */}
       <div className="grid-3" style={{ marginBottom: 20 }}>
         <div className="card">
           <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
-            Total Ingested Tasks
+            Matching Tasks
           </div>
           <div style={{ fontFamily: 'var(--font-display)', fontSize: 26, fontWeight: 800, color: '#2563eb', marginTop: 4 }}>
-            717,470
+            {loading ? '—' : totalCount.toLocaleString()}
           </div>
           <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>
-            100% preserved base dataset
+            Live count from MongoDB task catalog
           </div>
         </div>
 
         <div className="card">
           <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
-            Computed Metrics Overlaid
+            Computed Metrics (Page)
           </div>
           <div style={{ fontFamily: 'var(--font-display)', fontSize: 26, fontWeight: 800, color: '#059669', marginTop: 4 }}>
-            628,466 Tasks
+            {loading ? '—' : `${tasks.filter(t => t.hasComputedMetrics).length} Tasks`}
           </div>
           <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>
-            87.6% overlay with planned & elapsed duration
+            Duration variance & overlay metrics on current view
           </div>
         </div>
 
         <div className="card">
           <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
-            Base Tasks Preserved
+            Base Tasks (Page)
           </div>
           <div style={{ fontFamily: 'var(--font-display)', fontSize: 26, fontWeight: 800, color: '#7c3aed', marginTop: 4 }}>
-            89,004 Tasks
+            {loading ? '—' : `${tasks.filter(t => !t.hasComputedMetrics).length} Tasks`}
           </div>
           <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>
-            12.4% unmatched records kept intact
+            Unmatched base records on current view
           </div>
         </div>
       </div>
@@ -283,7 +283,7 @@ const TaskList = () => {
         <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
           <input
             className="form-input"
-            placeholder="🔍 Search across 717,470 tasks by task UUID, project UUID or title..."
+            placeholder="🔍 Search tasks by task UUID, project UUID or title..."
             value={search}
             onChange={handleSearchChange}
             style={{ flex: 1, minWidth: 260 }}
@@ -291,9 +291,9 @@ const TaskList = () => {
 
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
             {[
-              { label: 'All Tasks (717k)', val: 'all' },
-              { label: 'Overlaid Duration (628k)', val: 'computed' },
-              { label: 'Base Preserved (89k)', val: 'base' }
+              { label: 'All Tasks', val: 'all' },
+              { label: 'Overlaid Duration', val: 'computed' },
+              { label: 'Base Preserved', val: 'base' }
             ].map((f) => (
               <button
                 key={f.val}

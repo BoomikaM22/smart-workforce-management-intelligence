@@ -27,6 +27,7 @@ const validateEnv = () => {
   const jwtSecret = process.env.JWT_SECRET;
   const insecureDefaults = [
     'emp_monitor_secret_key_2026',
+    'empmonitorsecret',
     'secret',
     'jwtsecret',
     'changeme',
@@ -38,13 +39,13 @@ const validateEnv = () => {
   if (!jwtSecret) {
     errors.push('JWT_SECRET is required.');
   } else if (isProduction) {
-    if (insecureDefaults.includes(jwtSecret)) {
-      errors.push(`CRITICAL: Insecure development JWT_SECRET detected in production environment: "${jwtSecret}". You must configure a cryptographically random secret with at least 32 characters.`);
+    if (insecureDefaults.includes(jwtSecret.toLowerCase())) {
+      errors.push(`CRITICAL: Insecure development JWT_SECRET detected in production environment. You must configure a cryptographically random secret with at least 32 characters.`);
     } else if (jwtSecret.length < 32) {
       errors.push(`JWT_SECRET is too short for production (${jwtSecret.length} chars). Minimum recommended length is 32 characters.`);
     }
   } else {
-    if (insecureDefaults.includes(jwtSecret)) {
+    if (insecureDefaults.includes(jwtSecret.toLowerCase())) {
       warnings.push('JWT_SECRET is using a known development default. Change this prior to production deployment.');
     }
   }

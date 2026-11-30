@@ -15,6 +15,7 @@ import {
 } from 'recharts';
 import { getDashboardStats } from '../services/api';
 import AdminIntelligenceDashboard from './AdminIntelligenceDashboard';
+import { LoadingState, ErrorState } from '../components/ui/StateFeedback';
 
 const COLORS = {
   blue: '#2563eb',
@@ -92,28 +93,30 @@ const Dashboard = () => {
     return <AdminIntelligenceDashboard />;
   }
 
+  if (loading && !stats) {
+    return <LoadingState message="Loading live workforce metrics..." />;
+  }
+
+  if (error && !stats) {
+    return <ErrorState message={error} onRetry={() => fetchStats(timeframe)} />;
+  }
+
   const handleTimeframeChange = (newTf) => {
     setTimeframe(newTf);
   };
 
-  // Safe KPI values
-  const totalEmployees   = stats?.totalEmployees ?? stats?.total ?? 20561;
-  const activeEmployees  = stats?.activeEmployees ?? stats?.active ?? 11329;
-  const totalTasks       = stats?.totalTasks ?? 717470;
-  const totalProjects    = stats?.totalProjects ?? 71792;
-  const totalDecls       = stats?.totalDeclarations ?? 4446669;
+  // Live backend KPI values (zero hardcoded fallback demonstration numbers)
+  const totalEmployees   = stats?.totalEmployees ?? stats?.total ?? 0;
+  const activeEmployees  = stats?.activeEmployees ?? stats?.active ?? 0;
+  const totalTasks       = stats?.totalTasks ?? 0;
+  const totalProjects    = stats?.totalProjects ?? 0;
+  const totalDecls       = stats?.totalDeclarations ?? 0;
 
   // Real chart data arrays
   const monthlyData      = stats?.monthlyWorkHours || [];
   const teamData         = stats?.teamWorkHours || [];
-  const workforceStatus  = stats?.workforceStatus || [
-    { name: 'Active Employees', value: 11329, color: '#10b981' },
-    { name: 'Inactive / Departed', value: 9231, color: '#ef4444' }
-  ];
-  const taskStatusData   = stats?.taskStatusDistribution || [
-    { name: 'Duration Tracked', value: 628466, color: '#2563eb' },
-    { name: 'Base Backlog Tasks', value: 89004, color: '#94a3b8' }
-  ];
+  const workforceStatus  = stats?.workforceStatus || [];
+  const taskStatusData   = stats?.taskStatusDistribution || [];
   const recentActivities = stats?.recentActivity || [];
   const topPerformers    = stats?.topPerformers || [];
   const needsImprovement = stats?.needsImprovement || [];
