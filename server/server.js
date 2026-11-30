@@ -31,13 +31,14 @@ try {
 }
 const jwt       = require('jsonwebtoken');
 const Employee  = require('./models/Employee');
+const { verifyToken } = require('./config/jwtConfig');
 
 // ── Auth Middleware ───────────────────────────────────────────────────────────
 const protect = async (req, res, next) => {
   const token = req.headers.authorization?.split(' ')[1];
   if (!token) return res.status(401).json({ message: 'No token provided.' });
   try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    const decoded = verifyToken(token);
     req.user = await Employee.findById(decoded.id).select('-password');
     if (!req.user) return res.status(401).json({ message: 'User not found.' });
     if (req.user.status === 'disabled' || req.user.status === 'terminated') {
@@ -110,6 +111,12 @@ app.use((req, res, next) => {
 
 // ── Global Middleware ─────────────────────────────────────────────────────────
 app.use(cors(corsOptions));
+app.use((err, req, res, next) => {
+  if (err && err.message && err.message.includes('CORS blocked')) {
+    return res.status(403).json({ success: false, message: 'Forbidden: CORS origin rejected.' });
+  }
+  next(err);
+});
 app.use(cookieParser());
 app.use(express.json({ limit: '10mb' }));
 app.use((req, res, next) => {
@@ -257,7 +264,7 @@ io.use(async (socket, next) => {
       return next(new Error('Authentication error: Missing token'));
     }
 
-    const decoded = jwt.verify(rawToken, process.env.JWT_SECRET || 'empmonitorsecret');
+    const decoded = verifyToken(rawToken);
     const emp = await Employee.findById(decoded.id).select('-password');
     if (!emp || emp.status === 'disabled' || emp.status === 'terminated') {
       return next(new Error('Authentication error: Invalid or inactive user'));
@@ -282,20 +289,46 @@ io.on('connection', (socket) => {
     socket.join(`dept_${user.department}`);
   }
 
-  // Admin global room
-  if (user.isAdmin || user.role === 'admin') {
+  // Admin global room (Server-verified authorization)
+  const isAdm = user.isAdmin || user.role === 'admin' || user.role === 'System Administrator';
+  if (isAdm) {
     socket.join('admin_room');
   }
 
-  // Employee status change (authorized)
+  // Client Room Subscription Guard: prevent ordinary users from subscribing to arbitrary rooms
+  socket.on('join_room', (roomName, callback) => {
+    if (roomName === 'admin_room' && !isAdm) {
+      const err = { message: 'Unauthorized: admin_room requires administrator privileges.' };
+      if (typeof callback === 'function') callback({ error: err.message });
+      return socket.emit('error', err);
+    }
+    if (roomName.startsWith('dept_') && roomName !== `dept_${user.department}` && !isAdm) {
+      const err = { message: `Unauthorized: cannot join external department room (${roomName}).` };
+      if (typeof callback === 'function') callback({ error: err.message });
+      return socket.emit('error', err);
+    }
+    if (roomName.startsWith('user_') && roomName !== `user_${user._id}` && !isAdm) {
+      const err = { message: `Unauthorized: cannot join another user's private room (${roomName}).` };
+      if (typeof callback === 'function') callback({ error: err.message });
+      return socket.emit('error', err);
+    }
+    socket.join(roomName);
+    if (typeof callback === 'function') callback({ success: true, room: roomName });
+  });
+
+  // Employee status change (department & admin scoped)
   socket.on('status_change', (data) => {
-    io.emit('status_updated', { ...data, actor: user._id, department: user.department });
+    io.to('admin_room').to(`dept_${user.department}`).emit('status_updated', {
+      ...data,
+      actor: user._id,
+      department: user.department
+    });
   });
 
   // New activity (department-scoped / admin-scoped)
   socket.on('new_activity', (data) => {
-    if (user.isAdmin) {
-      io.emit('activity_feed', data);
+    if (isAdm) {
+      io.to('admin_room').emit('activity_feed', data);
     } else {
       io.to(`dept_${user.department}`).to('admin_room').emit('activity_feed', data);
     }
@@ -321,7 +354,7 @@ setInterval(async () => {
     }).select('name email');
 
     inactive.forEach(emp => {
-      io.emit('admin_alert', {
+      io.to('admin_room').emit('admin_alert', {
         type: 'inactivity',
         employee: emp.name,
         message: `${emp.name} inactive for 30+ minutes`,

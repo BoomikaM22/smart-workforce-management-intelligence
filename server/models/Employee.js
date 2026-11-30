@@ -51,7 +51,11 @@ const EmployeeSchema = new mongoose.Schema({
     expiresAt: { type: Date, required: true },
     userAgent: { type: String },
     ipAddress: { type: String },
-    createdAt: { type: Date, default: Date.now }
+    createdAt: { type: Date, default: Date.now },
+    isConsumed: { type: Boolean, default: false },
+    consumedAt: { type: Date },
+    replacementToken: { type: String },
+    replacementHash: { type: String }
   }],
 }, { timestamps: true });
 

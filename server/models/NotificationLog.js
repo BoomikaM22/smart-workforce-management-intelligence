@@ -16,6 +16,19 @@ const NotificationLogSchema = new mongoose.Schema({
     lowercase: true,
     trim: true
   },
+  department: {
+    type: String,
+    index: true,
+    trim: true
+  },
+  read: {
+    type: Boolean,
+    default: false,
+    index: true
+  },
+  readAt: {
+    type: Date
+  },
   recipient: {
     type: String,
     required: true,

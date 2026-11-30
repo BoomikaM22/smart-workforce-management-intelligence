@@ -1,38 +1,30 @@
 const Employee = require('../models/Employee');
 const AuditLog = require('../models/AuditLog');
 const { logAuditEvent } = require('../utils/auditLogger');
-const jwt      = require('jsonwebtoken');
+const {
+  signAccessToken,
+  signRefreshToken,
+  verifyToken
+} = require('../config/jwtConfig');
 const bcrypt   = require('bcryptjs');
 const crypto   = require('crypto');
 const mongoose = require('mongoose');
 
-const JWT_SECRET = process.env.JWT_SECRET || 'empmonitorsecret';
-const ACCESS_TOKEN_EXPIRY = '15m';
-const REFRESH_TOKEN_EXPIRY = '7d';
-
 const generateAccessToken = (emp) =>
-  jwt.sign(
-    {
-      id: emp._id,
-      role: emp.role,
-      department: emp.department,
-      isAdmin: !!emp.isAdmin,
-      jti: crypto.randomUUID()
-    },
-    JWT_SECRET,
-    { expiresIn: ACCESS_TOKEN_EXPIRY }
-  );
+  signAccessToken({
+    id: emp._id,
+    role: emp.role,
+    department: emp.department,
+    isAdmin: !!emp.isAdmin,
+    jti: crypto.randomUUID()
+  });
 
 const generateRefreshToken = (emp) =>
-  jwt.sign(
-    {
-      id: emp._id,
-      tokenVersion: emp.refreshTokenVersion || 0,
-      jti: crypto.randomUUID()
-    },
-    JWT_SECRET,
-    { expiresIn: REFRESH_TOKEN_EXPIRY }
-  );
+  signRefreshToken({
+    id: emp._id,
+    tokenVersion: emp.refreshTokenVersion || 0,
+    jti: crypto.randomUUID()
+  });
 
 const hashToken = (token) =>
   crypto.createHash('sha256').update(String(token)).digest('hex');
@@ -48,7 +40,7 @@ const setRefreshCookie = (res, refreshToken) => {
 };
 
 const signToken = (id) =>
-  jwt.sign({ id }, JWT_SECRET, { expiresIn: '7d' });
+  signAccessToken({ id, jti: crypto.randomUUID() });
 
 // ── Auth ──────────────────────────────────────────────────────────────────────
 exports.login = async (req, res) => {
@@ -136,9 +128,19 @@ exports.refreshToken = async (req, res) => {
       return res.status(401).json({ message: 'Refresh token is required.' });
     }
 
+    // CSRF Check for cookie-based authentication from browser
+    if (req.cookies?.refreshToken && req.headers.origin) {
+      const allowedOrigins = (process.env.CLIENT_URL || process.env.FRONTEND_URL || 'http://localhost:3000')
+        .split(',').map(s => s.trim().replace(/\/$/, '')).filter(Boolean);
+      const incomingOrigin = req.headers.origin.replace(/\/$/, '');
+      if (!allowedOrigins.includes(incomingOrigin)) {
+        return res.status(403).json({ message: 'CSRF validation rejected: origin not permitted.' });
+      }
+    }
+
     let decoded;
     try {
-      decoded = jwt.verify(rawToken, JWT_SECRET);
+      decoded = verifyToken(rawToken);
     } catch (err) {
       return res.status(401).json({ message: 'Invalid or expired refresh token.' });
     }
@@ -157,60 +159,97 @@ exports.refreshToken = async (req, res) => {
     }
 
     const tokenHash = hashToken(rawToken);
-    const existingIndex = (emp.refreshTokens || []).findIndex(
-      t => t.tokenHash === tokenHash && t.expiresAt > new Date()
+    const now = new Date();
+
+    // Concurrency Protection: Check for active, unconsumed token
+    const activeToken = (emp.refreshTokens || []).find(
+      t => t.tokenHash === tokenHash && !t.isConsumed && t.expiresAt > now
     );
 
-    if (existingIndex === -1) {
-      // Security: potential token reuse anomaly detected, revoke all sessions
-      emp.refreshTokens = [];
-      emp.refreshTokenVersion = (emp.refreshTokenVersion || 0) + 1;
-      await emp.save();
-      res.clearCookie('refreshToken', { path: '/api' });
+    if (activeToken) {
+      // Single-use token rotation: mark active token as consumed
+      const newAccessToken = generateAccessToken(emp);
+      const newRefreshToken = generateRefreshToken(emp);
+      const newTokenHash = hashToken(newRefreshToken);
 
-      await logAuditEvent(req, {
-        action: 'AUTH_TOKEN_REUSE_DETECTED',
-        targetModel: 'Employee',
-        targetId: emp._id,
-        actor: emp,
-        status: 'warning',
-        description: `Potential refresh token reuse detected for ${emp.email}. All sessions revoked.`
+      const ip = (req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '127.0.0.1').split(',')[0].trim();
+      const userAgent = String(req.headers['user-agent'] || '').substring(0, 200);
+
+      activeToken.isConsumed = true;
+      activeToken.consumedAt = now;
+      activeToken.replacementToken = newAccessToken;
+      activeToken.replacementHash = newTokenHash;
+
+      emp.refreshTokens.push({
+        tokenHash: newTokenHash,
+        expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+        userAgent,
+        ipAddress: ip,
+        createdAt: now,
+        isConsumed: false
       });
 
-      return res.status(403).json({
-        message: 'Invalid or reused refresh token. All active sessions have been invalidated for security.'
+      // Prune consumed tokens older than 60s and expired tokens
+      const cutoff = new Date(Date.now() - 60 * 1000);
+      emp.refreshTokens = emp.refreshTokens.filter(
+        t => (!t.isConsumed || (t.consumedAt && t.consumedAt > cutoff)) && t.expiresAt > now
+      );
+
+      await emp.save();
+      setRefreshCookie(res, newRefreshToken);
+
+      return res.json({
+        token: newAccessToken,
+        refreshToken: newRefreshToken,
+        user: {
+          id: emp._id,
+          name: emp.name,
+          email: emp.email,
+          role: emp.role,
+          department: emp.department,
+          isAdmin: !!emp.isAdmin
+        }
       });
     }
 
-    // Token Rotation: Invalidate consumed token, issue fresh pair
-    emp.refreshTokens.splice(existingIndex, 1);
+    // In-Flight Multi-Tab Concurrency Window (30 seconds grace period)
+    const recentlyConsumed = (emp.refreshTokens || []).find(
+      t => t.tokenHash === tokenHash && t.isConsumed && t.consumedAt && (Date.now() - t.consumedAt.getTime()) < 30000
+    );
 
-    const newAccessToken = generateAccessToken(emp);
-    const newRefreshToken = generateRefreshToken(emp);
-    const newTokenHash = hashToken(newRefreshToken);
+    if (recentlyConsumed) {
+      const activeAccessToken = recentlyConsumed.replacementToken || generateAccessToken(emp);
+      return res.json({
+        token: activeAccessToken,
+        refreshToken: rawToken,
+        user: {
+          id: emp._id,
+          name: emp.name,
+          email: emp.email,
+          role: emp.role,
+          department: emp.department,
+          isAdmin: !!emp.isAdmin
+        }
+      });
+    }
 
-    const ip = (req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '127.0.0.1').split(',')[0].trim();
-    emp.refreshTokens.push({
-      tokenHash: newTokenHash,
-      expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
-      userAgent: String(req.headers['user-agent'] || '').substring(0, 200),
-      ipAddress: ip
-    });
+    // Security Breach: Token reuse detected outside grace window -> Revoke all active sessions
+    emp.refreshTokens = [];
+    emp.refreshTokenVersion = (emp.refreshTokenVersion || 0) + 1;
     await emp.save();
+    res.clearCookie('refreshToken', { path: '/api' });
 
-    setRefreshCookie(res, newRefreshToken);
+    await logAuditEvent(req, {
+      action: 'AUTH_TOKEN_REUSE_DETECTED',
+      targetModel: 'Employee',
+      targetId: emp._id,
+      actor: emp,
+      status: 'warning',
+      description: `Potential refresh token reuse detected for ${emp.email}. All sessions revoked.`
+    });
 
-    res.json({
-      token: newAccessToken,
-      refreshToken: newRefreshToken,
-      user: {
-        id: emp._id,
-        name: emp.name,
-        email: emp.email,
-        role: emp.role,
-        department: emp.department,
-        isAdmin: !!emp.isAdmin
-      }
+    return res.status(403).json({
+      message: 'Invalid or reused refresh token. All active sessions have been invalidated for security.'
     });
   } catch (err) {
     res.status(500).json({ message: err.message });
@@ -688,38 +727,45 @@ exports.getProductivity = async (req, res) => {
 exports.getAuditLogs = async (req, res) => {
   try {
     const { page = 1, limit = 25, action, search, startDate, endDate } = req.query;
-    const query = {};
+    const andClauses = [];
 
-    // Department isolation: Non-admins can only see audit events in their department or where they are actor
+    // Role-based authorization: Employees cannot access audit logs (403 Forbidden)
     if (!req.user.isAdmin) {
       const isMgr = req.user.role === 'Manager' || req.user.role === 'Department Manager' || String(req.user.role).toLowerCase() === 'manager';
-      if (isMgr) {
-        query.$or = [
+      if (!isMgr) {
+        return res.status(403).json({ message: 'Access denied. Audit logs require Manager or Administrator privileges.' });
+      }
+      // Department Manager isolation: strictly scoped to own department or own actions
+      andClauses.push({
+        $or: [
           { department: req.user.department },
           { actor: req.user._id }
-        ];
-      } else {
-        query.actor = req.user._id;
-      }
+        ]
+      });
     }
 
     if (action) {
-      query.action = action;
+      andClauses.push({ action });
     }
 
     if (search) {
-      query.$or = [
-        { actorName: { $regex: search, $options: 'i' } },
-        { actorEmail: { $regex: search, $options: 'i' } },
-        { description: { $regex: search, $options: 'i' } }
-      ];
+      andClauses.push({
+        $or: [
+          { actorName: { $regex: search, $options: 'i' } },
+          { actorEmail: { $regex: search, $options: 'i' } },
+          { description: { $regex: search, $options: 'i' } }
+        ]
+      });
     }
 
     if (startDate || endDate) {
-      query.timestamp = {};
-      if (startDate) query.timestamp.$gte = new Date(startDate);
-      if (endDate) query.timestamp.$lte = new Date(endDate);
+      const timeFilter = {};
+      if (startDate) timeFilter.$gte = new Date(startDate);
+      if (endDate) timeFilter.$lte = new Date(endDate);
+      andClauses.push({ timestamp: timeFilter });
     }
+
+    const query = andClauses.length > 0 ? { $and: andClauses } : {};
 
     const skip = (parseInt(page) - 1) * parseInt(limit);
     const [logs, total] = await Promise.all([

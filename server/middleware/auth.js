@@ -1,5 +1,6 @@
 const jwt      = require('jsonwebtoken');
 const Employee = require('../models/Employee');
+const { verifyToken } = require('../config/jwtConfig');
 
 const isManager = (user) => {
   if (!user || !user.role) return false;
@@ -23,7 +24,7 @@ exports.protect = async (req, res, next) => {
     return res.status(401).json({ success: false, message: 'Not authorised. No token provided.' });
 
   try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    const decoded = verifyToken(token);
     req.user = await Employee.findById(decoded.id).select('-password');
     if (!req.user) return res.status(401).json({ success: false, message: 'User not found.' });
     if (req.user.status === 'disabled' || req.user.status === 'terminated') {

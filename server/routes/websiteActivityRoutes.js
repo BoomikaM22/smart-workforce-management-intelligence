@@ -16,9 +16,12 @@ router.get('/website-policies',        protect, ctrl.getWebsitePolicies);
 router.post('/website-policies',       protect, adminOnly, ctrl.createWebsitePolicy);
 router.patch('/website-policies/:id',  protect, adminOnly, ctrl.updateWebsitePolicy);
 
-// Notifications Endpoints (Section 8)
+// Notifications Endpoints (Section 8 & Phase 3 Security)
 router.get('/notifications',              protect, ctrl.getNotifications);
 router.get('/notifications/email-status', protect, ctrl.getEmailStatus);
+router.get('/notifications/:id',          protect, ctrl.getNotificationById);
+router.put('/notifications/:id/read',     protect, ctrl.markNotificationRead);
+router.put('/notifications/read-all',     protect, ctrl.markAllNotificationsRead);
 
 module.exports = router;
 

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { getNotifications } from '../services/api';
+import { getNotifications, markAllNotificationsRead } from '../services/api';
 import { getSocket } from '../services/socket';
 
 const PAGE_METADATA = {
@@ -65,7 +65,12 @@ const Navbar = ({ path }) => {
     }
   }, [fetchNotifs]);
 
-  const handleDismissAll = () => {
+  const handleDismissAll = async () => {
+    try {
+      await markAllNotificationsRead();
+    } catch (e) {
+      console.warn('Mark all notifications read notice:', e.message);
+    }
     setNotifications([]);
     setUnreadCount(0);
     setNotifOpen(false);

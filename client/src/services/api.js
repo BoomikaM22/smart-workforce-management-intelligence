@@ -59,7 +59,11 @@ API.interceptors.response.use(
 
       try {
         const refreshUrl = (process.env.REACT_APP_API_URL || 'http://localhost:5001/api') + '/auth/refresh';
-        const refreshRes = await axios.post(refreshUrl, {}, { withCredentials: true });
+        const refreshRes = await axios.post(
+          refreshUrl,
+          {},
+          { withCredentials: true, headers: { 'X-Requested-With': 'XMLHttpRequest' } }
+        );
 
         const newToken = refreshRes.data?.token;
         if (newToken) {
@@ -158,6 +162,8 @@ export const updateWebsitePolicy       = (id, data) => API.patch(`/website-polic
 // ── Notifications & Email Delivery ───────────────────────
 export const getNotifications          = (params) => API.get('/notifications', { params });
 export const getEmailDeliveryStatus    = () => API.get('/notifications/email-status');
+export const markNotificationRead      = (id) => API.put(`/notifications/${id}/read`);
+export const markAllNotificationsRead  = () => API.put('/notifications/read-all');
 
 // ── AI Analyst ───────────────────────────────────────────
 export const askAIAnalyst     = (query, context) => API.post('/ai/analyze', { query, context });

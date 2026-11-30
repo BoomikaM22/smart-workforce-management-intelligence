@@ -486,7 +486,7 @@ exports.submitExplanation = async (req, res) => {
 };
 
 /**
- * ── Notifications Audit Logs ──
+ * ── Notifications Audit Logs & Real-Time Notification Management ──
  */
 exports.getNotifications = async (req, res) => {
   try {
@@ -496,10 +496,14 @@ exports.getNotifications = async (req, res) => {
       if (isMgr) {
         filter.$or = [
           { employee: req.user._id },
-          { recipient: req.user.email }
+          { recipient: req.user.email },
+          { department: req.user.department }
         ];
       } else {
-        filter.employee = req.user._id;
+        filter.$or = [
+          { employee: req.user._id },
+          { recipient: req.user.email }
+        ];
       }
     }
     const notifications = await NotificationLog.find(filter)
@@ -507,6 +511,94 @@ exports.getNotifications = async (req, res) => {
       .limit(100)
       .lean();
     res.json(notifications);
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+};
+
+exports.getNotificationById = async (req, res) => {
+  try {
+    const notif = await NotificationLog.findById(req.params.id);
+    if (!notif) {
+      return res.status(404).json({ message: 'Notification not found.' });
+    }
+
+    // Role-based notification authorization
+    if (!req.user?.isAdmin) {
+      const isMgr = req.user.role === 'Manager' || req.user.role === 'Department Manager' || String(req.user.role).toLowerCase() === 'manager';
+      const isRecipient = notif.recipient && notif.recipient.toLowerCase() === req.user.email.toLowerCase();
+      const isOwner = notif.employee && String(notif.employee) === String(req.user._id);
+      const isDeptMgr = isMgr && notif.department && notif.department === req.user.department;
+
+      if (!isRecipient && !isOwner && !isDeptMgr) {
+        return res.status(403).json({ message: 'Forbidden. You do not have permission to view this notification.' });
+      }
+    }
+
+    res.json(notif);
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+};
+
+exports.markNotificationRead = async (req, res) => {
+  try {
+    const notif = await NotificationLog.findById(req.params.id);
+    if (!notif) {
+      return res.status(404).json({ message: 'Notification not found.' });
+    }
+
+    // Authorization: User can only mark their own or permitted department notifications
+    if (!req.user?.isAdmin) {
+      const isMgr = req.user.role === 'Manager' || req.user.role === 'Department Manager' || String(req.user.role).toLowerCase() === 'manager';
+      const isRecipient = notif.recipient && notif.recipient.toLowerCase() === req.user.email.toLowerCase();
+      const isOwner = notif.employee && String(notif.employee) === String(req.user._id);
+      const isDeptMgr = isMgr && notif.department && notif.department === req.user.department;
+
+      if (!isRecipient && !isOwner && !isDeptMgr) {
+        return res.status(403).json({ message: 'Forbidden. You do not have permission to modify this notification.' });
+      }
+    }
+
+    notif.read = true;
+    notif.readAt = new Date();
+    await notif.save();
+
+    res.json({ success: true, message: 'Notification marked as read.', notification: notif });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+};
+
+exports.markAllNotificationsRead = async (req, res) => {
+  try {
+    const filter = { read: { $ne: true } };
+
+    if (!req.user?.isAdmin) {
+      const isMgr = req.user.role === 'Manager' || req.user.role === 'Department Manager' || String(req.user.role).toLowerCase() === 'manager';
+      if (isMgr) {
+        filter.$or = [
+          { employee: req.user._id },
+          { recipient: req.user.email },
+          { department: req.user.department }
+        ];
+      } else {
+        filter.$or = [
+          { employee: req.user._id },
+          { recipient: req.user.email }
+        ];
+      }
+    }
+
+    const result = await NotificationLog.updateMany(filter, {
+      $set: { read: true, readAt: new Date() }
+    });
+
+    res.json({
+      success: true,
+      message: 'All notifications marked as read.',
+      modifiedCount: result.modifiedCount || 0
+    });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
