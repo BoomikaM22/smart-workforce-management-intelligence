@@ -278,7 +278,7 @@ async function runTests() {
   }
 
   // ─────────────────────────────────────────────────────────────
-  console.log('\n--- TEST GROUP 7: STRICT TEMPORAL LEAKAGE & INVARIANCE (10 AUTOMATED TESTS) ---');
+  console.log('\n--- TEST GROUP 7: STRICT TEMPORAL LEAKAGE & INVARIANCE (14 AUTOMATED TESTS) ---');
   {
     const { execSync } = require('child_process');
     try {
@@ -286,19 +286,23 @@ async function runTests() {
         cwd: path.resolve(__dirname, '..'),
         encoding: 'utf-8'
       });
-      assert('Temporal Test 1: Own-target leakage prevention passes', pyOutput.includes('test_own_target_leakage_prevention'));
-      assert('Temporal Test 2: Future-target leakage prevention passes', pyOutput.includes('test_future_target_leakage_prevention'));
-      assert('Temporal Test 3: Fallback for unseen projects passes', pyOutput.includes('test_unseen_project_fallback'));
-      assert('Temporal Test 4: Identical-timestamp isolation passes', pyOutput.includes('test_identical_timestamp_isolation'));
-      assert('Temporal Test 5: Test-target leakage prevention passes', pyOutput.includes('test_test_target_isolation'));
-      assert('Temporal Test 6: Large batch (>500) order invariance passes', pyOutput.includes('test_large_batch_order_invariance'));
-      assert('Temporal Test 7: Straddling batch order invariance passes', pyOutput.includes('test_straddling_batch_order_invariance'));
-      assert('Temporal Test 8: Project prior order invariance passes', pyOutput.includes('test_project_prior_order_invariance'));
-      assert('Temporal Test 9: Stable task_id tie-breaking passes', pyOutput.includes('test_stable_tie_breaking'));
-      assert('Temporal Test 10: Chronological boundary non-overlapping passes', pyOutput.includes('test_no_timestamp_overlap_boundary'));
-      assert('All 10 temporal unit tests executed and passed successfully', pyOutput.includes('ALL 10 TEMPORAL LEAKAGE & INVARIANCE TESTS PASSED'));
+      assert('Temporal Test 1: Missing task_id column rejected', pyOutput.includes('test_01_missing_task_id_column_rejected'));
+      assert('Temporal Test 2: Null/NaN task_id rejected', pyOutput.includes('test_02_null_task_id_rejected'));
+      assert('Temporal Test 3: Empty string task_id rejected', pyOutput.includes('test_03_empty_task_id_rejected'));
+      assert('Temporal Test 4: Intra-timestamp duplicate task_id rejected', pyOutput.includes('test_04_duplicate_task_id_within_timestamp_rejected'));
+      assert('Temporal Test 5: Cross-timestamp duplicate task_id rejected', pyOutput.includes('test_05_duplicate_task_id_across_timestamps_rejected'));
+      assert('Temporal Test 6: Valid unique IDs invariant under row shuffling', pyOutput.includes('test_06_valid_unique_ids_with_shuffled_input'));
+      assert('Temporal Test 7: Large batch (>500) order invariance passes', pyOutput.includes('test_07_large_batch_order_invariance'));
+      assert('Temporal Test 8: Straddling batch order invariance passes', pyOutput.includes('test_08_straddling_batch_order_invariance'));
+      assert('Temporal Test 9: Project prior order invariance passes', pyOutput.includes('test_09_project_prior_order_invariance'));
+      assert('Temporal Test 10: Own-target leakage prevention passes', pyOutput.includes('test_10_own_target_leakage_prevention'));
+      assert('Temporal Test 11: Future-target leakage prevention passes', pyOutput.includes('test_11_future_target_leakage_prevention'));
+      assert('Temporal Test 12: Fallback for unseen projects passes', pyOutput.includes('test_12_unseen_project_fallback'));
+      assert('Temporal Test 13: Identical-timestamp isolation passes', pyOutput.includes('test_13_identical_timestamp_isolation'));
+      assert('Temporal Test 14: Test-target isolation and boundary non-overlapping passes', pyOutput.includes('test_14_test_target_isolation_and_boundary'));
+      assert('All 14 fail-safe identity & temporal unit tests executed and passed successfully', pyOutput.includes('ALL 14 FAIL-SAFE IDENTITY & TEMPORAL INVARIANCE TESTS PASSED'));
     } catch (err) {
-      assert('All 10 temporal unit tests executed and passed successfully', false, err.message);
+      assert('All 14 fail-safe identity & temporal unit tests executed and passed successfully', false, err.message);
     }
   }
 
