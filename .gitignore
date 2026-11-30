@@ -23,6 +23,7 @@ dist/
 database/28114247/
 database/backups/
 database/backup_*/
+ml_service/models_backup_*/
 *.gz
 *.tar
 *.zip

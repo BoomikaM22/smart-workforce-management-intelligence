@@ -34,6 +34,9 @@ from sklearn.tree import DecisionTreeRegressor
 from sklearn.ensemble import RandomForestRegressor, HistGradientBoostingRegressor, IsolationForest
 from sklearn.preprocessing import StandardScaler
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
+import hashlib
+
+from priors import compute_training_priors, compute_test_priors
 
 DATA_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "database", "28114247"))
 MODELS_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "models"))
@@ -52,9 +55,11 @@ def parse_iso_duration(d_str):
     if s_match: hours += float(s_match.group(1)) / 3600.0
     return round(hours, 4)
 
-def train_task_duration_models():
+def train_task_duration_models(target_dir=None):
+    save_dir = target_dir or MODELS_DIR
+    os.makedirs(save_dir, exist_ok=True)
     print("\n" + "="*70)
-    print("🚀 STEP 2: TASK DURATION PREDICTION (SUPERVISED REGRESSION)")
+    print(f"🚀 STEP 2: TASK DURATION PREDICTION (SUPERVISED REGRESSION) -> {save_dir}")
     print("="*70)
 
     tasks_path = os.path.join(DATA_DIR, "tasks_computed.csv")
@@ -121,8 +126,8 @@ def train_task_duration_models():
     df["weekday"] = df["created_dt"].dt.weekday
     df["month"] = df["created_dt"].dt.month
 
-    # Chronological sort for strict temporal split
-    df = df.sort_values("created_dt").reset_index(drop=True)
+    # Deterministic chronological sort for strict temporal split
+    df = df.sort_values(["created_dt", "task_id"]).reset_index(drop=True)
 
     # Timestamp-group-aware chronological split (closest boundary to 80/20 without splitting same-timestamp tasks)
     # Target index ~80% (row 64,000) corresponds to timestamp 2023-09-25 00:00:00
@@ -132,56 +137,16 @@ def train_task_duration_models():
     print(f"Timestamp-Group Chronological Split: Train = {len(train_df)} rows (< {boundary_ts}), Test = {len(test_df)} rows (>= {boundary_ts})")
     assert train_df["created_dt"].max() < test_df["created_dt"].min(), "Boundary timestamp overlap detected!"
 
-    # Phase 2.2.2 Strict Timestamp-Batched Temporal Priors:
-    # Groups by unique timestamp T. For each timestamp batch:
-    # 1. Calculates priors for ALL tasks at timestamp T strictly using history < T.
-    # 2. No task in the batch can access peer targets from timestamp T.
-    # 3. Appends batch targets to project and global histories ONLY AFTER all priors for T are computed.
-    print("Computing strictly timestamp-batched expanding-window project priors (zero lookahead & zero simultaneous leakage)...")
-    proj_history = defaultdict(list)
-    global_history = []
-    train_priors = [None] * len(train_df)
-
-    for dt, group_indices in train_df.groupby("created_dt", sort=True).groups.items():
-        # Global prior strictly from history < dt
-        if len(global_history) > 0:
-            batch_global_prior = float(np.median(global_history[-500:]))
-        else:
-            batch_global_prior = 6.75  # Initial global dataset median fallback
-
-        # Project priors for this timestamp batch
-        batch_proj_priors = {}
-        for idx in group_indices:
-            p = train_df.at[idx, "project_id"]
-            if p not in batch_proj_priors:
-                hist = proj_history[p]
-                if len(hist) >= 3:
-                    batch_proj_priors[p] = float(np.median(hist))
-                else:
-                    batch_proj_priors[p] = batch_global_prior
-            train_priors[idx] = batch_proj_priors[p]
-
-        # Only append targets AFTER entire batch dt has received priors
-        for idx in group_indices:
-            p = train_df.at[idx, "project_id"]
-            y_val = float(train_df.at[idx, "elapsed_hours"])
-            proj_history[p].append(y_val)
-            global_history.append(y_val)
-
+    # Phase 2.2.4 Order-Invariant Expanding-Window Temporal Priors via Shared Module:
+    print("Computing order-invariant, strictly timestamp-batched expanding-window project priors...")
+    train_priors, final_proj_medians, final_global_median = compute_training_priors(
+        train_df, min_prior_count=3, default_prior=6.75
+    )
     train_df["proj_median_prior"] = train_priors
 
-    final_global_median = float(np.median(global_history)) if len(global_history) > 0 else 6.75
-    final_proj_medians = {p: float(np.median(vals)) for p, vals in proj_history.items() if len(vals) >= 3}
-
-    test_priors = []
-    for _, row in test_df.iterrows():
-        p = row["project_id"]
-        if p in final_proj_medians:
-            test_priors.append(final_proj_medians[p])
-        else:
-            test_priors.append(final_global_median)
-
-    test_df["proj_median_prior"] = test_priors
+    test_df["proj_median_prior"] = compute_test_priors(
+        test_df, final_proj_medians, final_global_median
+    )
 
     # Engineered feature matrix
     feature_cols = [
@@ -256,8 +221,8 @@ def train_task_duration_models():
     print(f"\n🏆 Champion Model Selected: {best_model_name} (R² = {best_r2:.4f})")
 
     # Serialize Best Model and Artifacts
-    joblib.dump(best_model_obj, os.path.join(MODELS_DIR, "task_duration_best_model.joblib"))
-    joblib.dump(scaler, os.path.join(MODELS_DIR, "task_duration_scaler.joblib"))
+    joblib.dump(best_model_obj, os.path.join(save_dir, "task_duration_best_model.joblib"))
+    joblib.dump(scaler, os.path.join(save_dir, "task_duration_scaler.joblib"))
 
     evaluation_report = {
         "model_type": "Supervised Regression",
@@ -270,16 +235,16 @@ def train_task_duration_models():
         "trained_at": datetime.utcnow().isoformat() + "Z",
         "global_baselines": {
             "median_hours": round(final_global_median, 2),
-            "mean_hours": round(float(np.mean(global_history)), 2)
+            "mean_hours": round(float(np.mean(y_train)), 2)
         }
     }
 
-    with open(os.path.join(MODELS_DIR, "task_duration_evaluation_report.json"), "w") as f:
+    with open(os.path.join(save_dir, "task_duration_evaluation_report.json"), "w") as f:
         json.dump(evaluation_report, f, indent=2)
 
     # Save Project Baselines for cold-start inference lookup
     simplified_proj_stats = {k: round(v, 2) for k, v in list(final_proj_medians.items())[:5000]}
-    with open(os.path.join(MODELS_DIR, "project_baseline_stats.json"), "w") as f:
+    with open(os.path.join(save_dir, "project_baseline_stats.json"), "w") as f:
         json.dump({
             "global_median": round(final_global_median, 2),
             "projects": simplified_proj_stats
@@ -287,9 +252,11 @@ def train_task_duration_models():
 
     return evaluation_report
 
-def train_workload_anomaly_model():
+def train_workload_anomaly_model(target_dir=None):
+    save_dir = target_dir or MODELS_DIR
+    os.makedirs(save_dir, exist_ok=True)
     print("\n" + "="*70)
-    print("🛡️  STEP 3: WORKLOAD ANOMALY DETECTION (UNSUPERVISED ISOLATION FOREST)")
+    print(f"🛡️  STEP 3: WORKLOAD ANOMALY DETECTION (UNSUPERVISED ISOLATION FOREST) -> {save_dir}")
     print("="*70)
 
     decl_path = os.path.join(DATA_DIR, "declarations.csv")
@@ -428,8 +395,8 @@ def train_workload_anomaly_model():
     print(f"  • High Workload Anomaly (>= 70): {high_count} ({high_count/len(feat_df)*100:.1f}%)")
 
     # Serialize Model & Scaler
-    joblib.dump(iso_forest, os.path.join(MODELS_DIR, "workload_isolation_forest.joblib"))
-    joblib.dump(scaler, os.path.join(MODELS_DIR, "workload_scaler.joblib"))
+    joblib.dump(iso_forest, os.path.join(save_dir, "workload_isolation_forest.joblib"))
+    joblib.dump(scaler, os.path.join(save_dir, "workload_scaler.joblib"))
 
     metadata = {
         "model_type": "Unsupervised Anomaly Detection (Workload)",
@@ -454,7 +421,7 @@ def train_workload_anomaly_model():
         "feature_medians": {col: round(float(feat_df[col].median()), 3) for col in feature_cols}
     }
 
-    with open(os.path.join(MODELS_DIR, "workload_anomaly_metadata.json"), "w") as f:
+    with open(os.path.join(save_dir, "workload_anomaly_metadata.json"), "w") as f:
         json.dump(metadata, f, indent=2)
 
     # Department baseline statistics for live SWMI employee cold-start fallback
@@ -485,16 +452,54 @@ def train_workload_anomaly_model():
         },
         "Global_Default": metadata["feature_medians"]
     }
-    with open(os.path.join(MODELS_DIR, "department_baseline_stats.json"), "w") as f:
+    with open(os.path.join(save_dir, "department_baseline_stats.json"), "w") as f:
         json.dump(dept_baselines, f, indent=2)
 
     return metadata
 
+def compute_dir_sha256(directory):
+    checksums = {}
+    for fname in sorted(os.listdir(directory)):
+        fpath = os.path.join(directory, fname)
+        if os.path.isfile(fpath) and not fname.endswith(".sha256") and fname != "candidate_manifest.json":
+            with open(fpath, "rb") as f:
+                checksums[fname] = hashlib.sha256(f.read()).hexdigest()
+    return checksums
+
 if __name__ == "__main__":
     t0 = time.time()
-    reg_report = train_task_duration_models()
-    ano_report = train_workload_anomaly_model()
+    is_candidate = "--candidate" in sys.argv
+    target_directory = os.path.join(MODELS_DIR, "phase_2_2_4_candidate") if is_candidate else MODELS_DIR
+    os.makedirs(target_directory, exist_ok=True)
+
+    print(f"Training mode: {'CANDIDATE VERSIONED SAVE' if is_candidate else 'DIRECT PRODUCTION SAVE'}")
+    print(f"Target directory: {target_directory}")
+
+    reg_report = train_task_duration_models(target_dir=target_directory)
+    ano_report = train_workload_anomaly_model(target_dir=target_directory)
+
+    checksums = compute_dir_sha256(target_directory)
+
+    if is_candidate:
+        manifest = {
+            "model_version": "2.2.4",
+            "training_run_id": f"phase_2_2_4_{int(time.time())}",
+            "created_at": datetime.utcnow().isoformat() + "Z",
+            "target_directory": target_directory,
+            "champion_model": reg_report["champion_model"],
+            "features": reg_report["features"],
+            "regression_evaluation": reg_report["evaluation_metrics"],
+            "anomaly_algorithm": ano_report["algorithm"],
+            "checksums_sha256": checksums
+        }
+        with open(os.path.join(target_directory, "candidate_manifest.json"), "w") as f:
+            json.dump(manifest, f, indent=2)
+        print(f"Candidate manifest saved to: {os.path.join(target_directory, 'candidate_manifest.json')}")
+
     print("\n" + "="*70)
     print(f"✅ ML TRAINING COMPLETED SUCCESSFULLY IN {time.time()-t0:.2f}s")
-    print(f"Models saved in: {MODELS_DIR}")
+    print(f"Models saved in: {target_directory}")
+    print("SHA-256 Checksums:")
+    for fn, h in checksums.items():
+        print(f"  • {fn:35}: {h}")
     print("="*70)

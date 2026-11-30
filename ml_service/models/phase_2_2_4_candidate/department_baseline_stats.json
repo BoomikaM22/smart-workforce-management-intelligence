@@ -1,0 +1,34 @@
+{
+  "Engineering": {
+    "daily_mean_hours": 7.5,
+    "daily_std_hours": 1.2,
+    "daily_max_hours": 9.0,
+    "weekly_hours_estimate": 37.5,
+    "overtime_ratio": 0.15,
+    "weekend_ratio": 0.05
+  },
+  "Management": {
+    "daily_mean_hours": 7.0,
+    "daily_std_hours": 1.0,
+    "daily_max_hours": 8.5,
+    "weekly_hours_estimate": 35.0,
+    "overtime_ratio": 0.1,
+    "weekend_ratio": 0.02
+  },
+  "Sales": {
+    "daily_mean_hours": 7.2,
+    "daily_std_hours": 1.5,
+    "daily_max_hours": 9.5,
+    "weekly_hours_estimate": 36.0,
+    "overtime_ratio": 0.18,
+    "weekend_ratio": 0.08
+  },
+  "Global_Default": {
+    "daily_mean_hours": 7.312,
+    "daily_std_hours": 1.426,
+    "daily_max_hours": 10.0,
+    "weekly_hours_estimate": 36.562,
+    "overtime_ratio": 0.01,
+    "weekend_ratio": 0.0
+  }
+}

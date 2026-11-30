@@ -3,28 +3,28 @@
   "champion_model": "HistGradientBoosting Regressor",
   "evaluation_metrics": {
     "Linear Regression (Baseline)": {
-      "MAE_hours": 17.1244,
-      "RMSE_hours": 30.6124,
-      "R2_score": -0.025,
+      "MAE_hours": 19.7712,
+      "RMSE_hours": 29.8854,
+      "R2_score": 0.0243,
       "training_time_sec": 0.02
     },
     "Decision Tree Regressor": {
-      "MAE_hours": 15.3073,
-      "RMSE_hours": 28.7022,
-      "R2_score": 0.0989,
-      "training_time_sec": 0.1
+      "MAE_hours": 17.2741,
+      "RMSE_hours": 27.4013,
+      "R2_score": 0.1797,
+      "training_time_sec": 0.08
     },
     "Random Forest Regressor": {
-      "MAE_hours": 15.1042,
-      "RMSE_hours": 28.3973,
-      "R2_score": 0.1179,
-      "training_time_sec": 0.59
+      "MAE_hours": 16.8866,
+      "RMSE_hours": 26.918,
+      "R2_score": 0.2084,
+      "training_time_sec": 0.52
     },
     "HistGradientBoosting Regressor": {
-      "MAE_hours": 15.155,
-      "RMSE_hours": 28.0809,
-      "R2_score": 0.1375,
-      "training_time_sec": 0.97
+      "MAE_hours": 16.7727,
+      "RMSE_hours": 26.8885,
+      "R2_score": 0.2101,
+      "training_time_sec": 0.94
     }
   },
   "features": [
@@ -36,11 +36,11 @@
     "proj_median_prior"
   ],
   "target": "elapsed_duration (hours)",
-  "train_samples": 64000,
-  "test_samples": 16000,
-  "trained_at": "2026-11-28T14:39:33.193275Z",
+  "train_samples": 63952,
+  "test_samples": 16048,
+  "trained_at": "2026-11-30T08:02:37.495547Z",
   "global_baselines": {
-    "median_hours": 6.75,
+    "median_hours": 6.0,
     "mean_hours": 22.0
   }
 }
