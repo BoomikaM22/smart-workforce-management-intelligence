@@ -30,7 +30,15 @@ const TaskSchema = new mongoose.Schema({
   dueDate:       { type: Date },
   completedAt:   { type: Date },
   department:    { type: String },
+  externalId:    { type: String, unique: true, sparse: true },
 
+  // Phase 3 Machine Learning Inference Overlay
+  plannedHours:       { type: Number, min: 0 },
+  project:            { type: String, trim: true },
+  isContainer:        { type: Boolean, default: false },
+  mlPredictedHours:   { type: Number },
+  mlPlanningWindow:   [{ type: Number }],
+  mlPredictionModel:  { type: String },
 }, { timestamps: true });
 
 // Auto-mark overdue

@@ -43,6 +43,16 @@ const EmployeeSchema = new mongoose.Schema({
   monitoringConsent:   { type: Boolean, default: false },
   monitoringConsentAt: { type: Date },
   isEmailVerified:     { type: Boolean, default: false },
+
+  // Phase 3 Dual-Token Session Security
+  refreshTokenVersion: { type: Number, default: 0 },
+  refreshTokens: [{
+    tokenHash: { type: String, required: true },
+    expiresAt: { type: Date, required: true },
+    userAgent: { type: String },
+    ipAddress: { type: String },
+    createdAt: { type: Date, default: Date.now }
+  }],
 }, { timestamps: true });
 
 // Hash password before save

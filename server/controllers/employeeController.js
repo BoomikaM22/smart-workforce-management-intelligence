@@ -1,11 +1,54 @@
 const Employee = require('../models/Employee');
+const AuditLog = require('../models/AuditLog');
+const { logAuditEvent } = require('../utils/auditLogger');
 const jwt      = require('jsonwebtoken');
 const bcrypt   = require('bcryptjs');
 const crypto   = require('crypto');
 const mongoose = require('mongoose');
 
+const JWT_SECRET = process.env.JWT_SECRET || 'empmonitorsecret';
+const ACCESS_TOKEN_EXPIRY = '15m';
+const REFRESH_TOKEN_EXPIRY = '7d';
+
+const generateAccessToken = (emp) =>
+  jwt.sign(
+    {
+      id: emp._id,
+      role: emp.role,
+      department: emp.department,
+      isAdmin: !!emp.isAdmin,
+      jti: crypto.randomUUID()
+    },
+    JWT_SECRET,
+    { expiresIn: ACCESS_TOKEN_EXPIRY }
+  );
+
+const generateRefreshToken = (emp) =>
+  jwt.sign(
+    {
+      id: emp._id,
+      tokenVersion: emp.refreshTokenVersion || 0,
+      jti: crypto.randomUUID()
+    },
+    JWT_SECRET,
+    { expiresIn: REFRESH_TOKEN_EXPIRY }
+  );
+
+const hashToken = (token) =>
+  crypto.createHash('sha256').update(String(token)).digest('hex');
+
+const setRefreshCookie = (res, refreshToken) => {
+  res.cookie('refreshToken', refreshToken, {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === 'production',
+    sameSite: 'lax',
+    path: '/api',
+    maxAge: 7 * 24 * 60 * 60 * 1000 // 7 days
+  });
+};
+
 const signToken = (id) =>
-  jwt.sign({ id }, process.env.JWT_SECRET, { expiresIn: '7d' });
+  jwt.sign({ id }, JWT_SECRET, { expiresIn: '7d' });
 
 // ── Auth ──────────────────────────────────────────────────────────────────────
 exports.login = async (req, res) => {
@@ -15,13 +58,39 @@ exports.login = async (req, res) => {
       return res.status(400).json({ message: 'Email and password are required and must be valid strings.' });
 
     const emp = await Employee.findOne({ email: email.trim().toLowerCase() });
-    if (!emp || !(await emp.matchPassword(password)))
+    if (!emp || !(await emp.matchPassword(password))) {
+      await logAuditEvent(req, {
+        action: 'AUTH_LOGIN_FAILED',
+        targetModel: 'Employee',
+        description: `Failed login attempt for ${email}`,
+        status: 'warning'
+      });
       return res.status(401).json({ message: 'Invalid email or password.' });
+    }
 
     // Account status and disabled-user enforcement (Phase 7 Security)
     if (emp.status === 'disabled' || emp.status === 'terminated') {
       return res.status(403).json({ message: 'Account is deactivated or disabled. Please contact an administrator.' });
     }
+
+    // Generate Dual Tokens (Phase 3 Security)
+    const accessToken = generateAccessToken(emp);
+    const refreshToken = generateRefreshToken(emp);
+    const tokenHash = hashToken(refreshToken);
+
+    // Prune expired refresh tokens and record the new session
+    const now = new Date();
+    emp.refreshTokens = (emp.refreshTokens || [])
+      .filter(t => t.expiresAt && t.expiresAt > now)
+      .slice(-10);
+
+    const ip = (req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '127.0.0.1').split(',')[0].trim();
+    emp.refreshTokens.push({
+      tokenHash,
+      expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+      userAgent: String(req.headers['user-agent'] || '').substring(0, 200),
+      ipAddress: ip
+    });
 
     // Update status & login time
     emp.status    = 'active';
@@ -29,8 +98,19 @@ exports.login = async (req, res) => {
     emp.lastSeen  = new Date();
     await emp.save();
 
+    setRefreshCookie(res, refreshToken);
+
+    await logAuditEvent(req, {
+      action: 'AUTH_LOGIN',
+      targetModel: 'Employee',
+      targetId: emp._id,
+      actor: emp,
+      description: `User ${emp.email} logged in successfully`
+    });
+
     res.json({
-      token: signToken(emp._id),
+      token: accessToken,
+      refreshToken, // returned for non-browser/CLI clients that do not parse cookies
       user: {
         id: emp._id,
         name: emp.name,
@@ -44,6 +124,131 @@ exports.login = async (req, res) => {
         externalId: emp.externalId
       },
     });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+};
+
+exports.refreshToken = async (req, res) => {
+  try {
+    const rawToken = req.cookies?.refreshToken || req.body?.refreshToken;
+    if (!rawToken) {
+      return res.status(401).json({ message: 'Refresh token is required.' });
+    }
+
+    let decoded;
+    try {
+      decoded = jwt.verify(rawToken, JWT_SECRET);
+    } catch (err) {
+      return res.status(401).json({ message: 'Invalid or expired refresh token.' });
+    }
+
+    const emp = await Employee.findById(decoded.id);
+    if (!emp) {
+      return res.status(401).json({ message: 'Employee account not found.' });
+    }
+
+    if (emp.status === 'disabled' || emp.status === 'terminated') {
+      return res.status(403).json({ message: 'Account is deactivated. Re-authentication blocked.' });
+    }
+
+    if ((emp.refreshTokenVersion || 0) !== (decoded.tokenVersion || 0)) {
+      return res.status(403).json({ message: 'Session invalidated. Please log in again.' });
+    }
+
+    const tokenHash = hashToken(rawToken);
+    const existingIndex = (emp.refreshTokens || []).findIndex(
+      t => t.tokenHash === tokenHash && t.expiresAt > new Date()
+    );
+
+    if (existingIndex === -1) {
+      // Security: potential token reuse anomaly detected, revoke all sessions
+      emp.refreshTokens = [];
+      emp.refreshTokenVersion = (emp.refreshTokenVersion || 0) + 1;
+      await emp.save();
+      res.clearCookie('refreshToken', { path: '/api' });
+
+      await logAuditEvent(req, {
+        action: 'AUTH_TOKEN_REUSE_DETECTED',
+        targetModel: 'Employee',
+        targetId: emp._id,
+        actor: emp,
+        status: 'warning',
+        description: `Potential refresh token reuse detected for ${emp.email}. All sessions revoked.`
+      });
+
+      return res.status(403).json({
+        message: 'Invalid or reused refresh token. All active sessions have been invalidated for security.'
+      });
+    }
+
+    // Token Rotation: Invalidate consumed token, issue fresh pair
+    emp.refreshTokens.splice(existingIndex, 1);
+
+    const newAccessToken = generateAccessToken(emp);
+    const newRefreshToken = generateRefreshToken(emp);
+    const newTokenHash = hashToken(newRefreshToken);
+
+    const ip = (req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '127.0.0.1').split(',')[0].trim();
+    emp.refreshTokens.push({
+      tokenHash: newTokenHash,
+      expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+      userAgent: String(req.headers['user-agent'] || '').substring(0, 200),
+      ipAddress: ip
+    });
+    await emp.save();
+
+    setRefreshCookie(res, newRefreshToken);
+
+    res.json({
+      token: newAccessToken,
+      refreshToken: newRefreshToken,
+      user: {
+        id: emp._id,
+        name: emp.name,
+        email: emp.email,
+        role: emp.role,
+        department: emp.department,
+        isAdmin: !!emp.isAdmin
+      }
+    });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+};
+
+exports.logout = async (req, res) => {
+  try {
+    const rawToken = req.cookies?.refreshToken || req.body?.refreshToken;
+    res.clearCookie('refreshToken', { path: '/api' });
+
+    if (rawToken) {
+      const tokenHash = hashToken(rawToken);
+      let decoded = null;
+      try { decoded = jwt.decode(rawToken); } catch (e) {}
+
+      if (decoded?.id) {
+        await Employee.findByIdAndUpdate(decoded.id, {
+          $pull: { refreshTokens: { tokenHash } }
+        });
+      }
+    }
+
+    if (req.user) {
+      await Employee.findByIdAndUpdate(req.user._id, {
+        lastSeen: new Date(),
+        status: 'inactive'
+      });
+      await logAuditEvent(req, {
+        action: 'AUTH_LOGOUT',
+        targetModel: 'Employee',
+        targetId: req.user._id,
+        actor: req.user,
+        description: `User ${req.user.email} logged out`
+      });
+    }
+
+    res.json({ success: true, message: 'Logged out successfully.' });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
@@ -473,6 +678,65 @@ exports.getProductivity = async (req, res) => {
     res.json({
       employee: emp.name,
       ...details
+    });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+};
+
+// ── Phase 3 Audit Trail Query Endpoint ─────────────────────────────────────────
+exports.getAuditLogs = async (req, res) => {
+  try {
+    const { page = 1, limit = 25, action, search, startDate, endDate } = req.query;
+    const query = {};
+
+    // Department isolation: Non-admins can only see audit events in their department or where they are actor
+    if (!req.user.isAdmin) {
+      const isMgr = req.user.role === 'Manager' || req.user.role === 'Department Manager' || String(req.user.role).toLowerCase() === 'manager';
+      if (isMgr) {
+        query.$or = [
+          { department: req.user.department },
+          { actor: req.user._id }
+        ];
+      } else {
+        query.actor = req.user._id;
+      }
+    }
+
+    if (action) {
+      query.action = action;
+    }
+
+    if (search) {
+      query.$or = [
+        { actorName: { $regex: search, $options: 'i' } },
+        { actorEmail: { $regex: search, $options: 'i' } },
+        { description: { $regex: search, $options: 'i' } }
+      ];
+    }
+
+    if (startDate || endDate) {
+      query.timestamp = {};
+      if (startDate) query.timestamp.$gte = new Date(startDate);
+      if (endDate) query.timestamp.$lte = new Date(endDate);
+    }
+
+    const skip = (parseInt(page) - 1) * parseInt(limit);
+    const [logs, total] = await Promise.all([
+      AuditLog.find(query)
+        .sort({ timestamp: -1 })
+        .skip(skip)
+        .limit(parseInt(limit))
+        .lean(),
+      AuditLog.countDocuments(query)
+    ]);
+
+    res.json({
+      success: true,
+      logs,
+      total,
+      page: parseInt(page),
+      totalPages: Math.ceil(total / parseInt(limit)) || 1
     });
   } catch (err) {
     res.status(500).json({ message: err.message });

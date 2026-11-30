@@ -3,26 +3,88 @@ import axios from 'axios';
 const API = axios.create({
   baseURL: process.env.REACT_APP_API_URL || 'http://localhost:5001/api',
   timeout: 15000,
+  withCredentials: true,
 });
 
-// Attach JWT token to every request
+// Attach JWT access token to every request
 API.interceptors.request.use((config) => {
   const token = localStorage.getItem('emp_token');
   if (token) config.headers.Authorization = `Bearer ${token}`;
   return config;
 });
 
-// Handle 401 globally
+// Handle 401 globally with seamless Dual-Token Refresh Rotation (Phase 3 Security)
+let isRefreshing = false;
+let failedQueue = [];
+
+const processQueue = (error, token = null) => {
+  failedQueue.forEach((prom) => {
+    if (error) {
+      prom.reject(error);
+    } else {
+      prom.resolve(token);
+    }
+  });
+  failedQueue = [];
+};
+
 API.interceptors.response.use(
   (res) => res,
-  (err) => {
-    if (err.response?.status === 401) {
-      if (window.location.pathname !== '/login') {
-        localStorage.removeItem('emp_token');
-        localStorage.removeItem('emp_user');
-        window.location.href = '/login';
+  async (err) => {
+    const originalRequest = err.config;
+
+    if (err.response?.status === 401 && !originalRequest._retry) {
+      const isAuthRoute =
+        originalRequest.url?.includes('/auth/login') ||
+        originalRequest.url?.includes('/auth/refresh') ||
+        originalRequest.url?.includes('/employees/login');
+
+      if (isAuthRoute) {
+        return Promise.reject(err);
+      }
+
+      if (isRefreshing) {
+        return new Promise((resolve, reject) => {
+          failedQueue.push({ resolve, reject });
+        })
+          .then((token) => {
+            originalRequest.headers.Authorization = `Bearer ${token}`;
+            return API(originalRequest);
+          })
+          .catch((e) => Promise.reject(e));
+      }
+
+      originalRequest._retry = true;
+      isRefreshing = true;
+
+      try {
+        const refreshUrl = (process.env.REACT_APP_API_URL || 'http://localhost:5001/api') + '/auth/refresh';
+        const refreshRes = await axios.post(refreshUrl, {}, { withCredentials: true });
+
+        const newToken = refreshRes.data?.token;
+        if (newToken) {
+          localStorage.setItem('emp_token', newToken);
+          if (refreshRes.data.user) {
+            localStorage.setItem('emp_user', JSON.stringify(refreshRes.data.user));
+          }
+          API.defaults.headers.common.Authorization = `Bearer ${newToken}`;
+          originalRequest.headers.Authorization = `Bearer ${newToken}`;
+          processQueue(null, newToken);
+          return API(originalRequest);
+        }
+      } catch (refreshErr) {
+        processQueue(refreshErr, null);
+        if (window.location.pathname !== '/login') {
+          localStorage.removeItem('emp_token');
+          localStorage.removeItem('emp_user');
+          window.location.href = '/login';
+        }
+        return Promise.reject(refreshErr);
+      } finally {
+        isRefreshing = false;
       }
     }
+
     return Promise.reject(err);
   }
 );
@@ -136,5 +198,10 @@ export const predictTaskDuration       = (data) => API.post('/ml/predict-duratio
 export const getWorkloadAnomaly        = (empId) => API.get(`/ml/workload-anomaly${empId ? '/' + empId : ''}`);
 export const getDepartmentWorkloadML   = (params) => API.get('/ml/department-workload', { params });
 export const getMLModelMetrics         = () => API.get('/ml/metrics');
+
+// ── SWMI Phase 3 Dual-Token Session & Audit Trail ─────────
+export const refreshAuthToken          = () => API.post('/auth/refresh');
+export const logoutUser                = () => API.post('/auth/logout');
+export const getAuditLogs              = (params) => API.get('/employees/audit-logs', { params });
 
 export default API;

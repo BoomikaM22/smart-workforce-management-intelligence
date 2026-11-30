@@ -492,7 +492,15 @@ exports.getNotifications = async (req, res) => {
   try {
     const filter = {};
     if (!req.user?.isAdmin) {
-      filter.employee = req.user._id;
+      const isMgr = req.user.role === 'Manager' || req.user.role === 'Department Manager' || String(req.user.role).toLowerCase() === 'manager';
+      if (isMgr) {
+        filter.$or = [
+          { employee: req.user._id },
+          { recipient: req.user.email }
+        ];
+      } else {
+        filter.employee = req.user._id;
+      }
     }
     const notifications = await NotificationLog.find(filter)
       .sort({ sentAt: -1 })

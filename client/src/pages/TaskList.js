@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { getAllTasks, getTask } from '../services/api';
+import { getAllTasks, getTask, createTask, predictTaskDuration, getEmployees } from '../services/api';
 
 const TaskList = () => {
   const [tasks, setTasks]                 = useState([]);
@@ -12,6 +12,23 @@ const TaskList = () => {
   const [selectedTaskId, setSelectedTaskId] = useState(null);
   const [taskDetail, setTaskDetail]       = useState(null);
   const [detailLoading, setDetailLoading] = useState(false);
+
+  // Phase 3: Create Task with Machine Learning Duration Inference
+  const [createModalOpen, setCreateModalOpen]       = useState(false);
+  const [newTitle, setNewTitle]                     = useState('');
+  const [newProject, setNewProject]                 = useState('P-PRODUCTION');
+  const [newPlannedHours, setNewPlannedHours]       = useState('8');
+  const [newPriority, setNewPriority]               = useState('medium');
+  const [newIsContainer, setNewIsContainer]         = useState(false);
+  const [newAssignedTo, setNewAssignedTo]           = useState('');
+  const [employeesList, setEmployeesList]           = useState([]);
+  const [predictingDuration, setPredictingDuration] = useState(false);
+  const [predictedResult, setPredictedResult]       = useState(null);
+  const [createError, setCreateError]               = useState(null);
+  const [submitting, setSubmitting]                 = useState(false);
+
+  const currentUser = JSON.parse(localStorage.getItem('emp_user') || '{}');
+  const canCreateTask = !!currentUser.isAdmin || currentUser.role === 'Manager' || currentUser.role === 'Department Manager';
 
   const fetchTasks = useCallback(async () => {
     setLoading(true);
@@ -77,16 +94,115 @@ const TaskList = () => {
     setTaskDetail(null);
   };
 
+  useEffect(() => {
+    if (createModalOpen && employeesList.length === 0) {
+      getEmployees({ limit: 100 })
+        .then(res => {
+          if (Array.isArray(res.data?.employees)) {
+            setEmployeesList(res.data.employees);
+            if (res.data.employees.length > 0) setNewAssignedTo(res.data.employees[0]._id);
+          } else if (Array.isArray(res.data)) {
+            setEmployeesList(res.data);
+            if (res.data.length > 0) setNewAssignedTo(res.data[0]._id);
+          }
+        })
+        .catch(err => console.warn('Failed to load employee list:', err.message));
+    }
+  }, [createModalOpen, employeesList.length]);
+
+  const handlePredictDuration = async () => {
+    if (!newPlannedHours || isNaN(newPlannedHours) || Number(newPlannedHours) <= 0) {
+      setCreateError('Please specify a positive planned duration in hours.');
+      return;
+    }
+    setPredictingDuration(true);
+    setCreateError(null);
+    try {
+      const res = await predictTaskDuration({
+        planned_hours: Number(newPlannedHours),
+        task_title: newTitle || 'New Task',
+        project_id: newProject || undefined,
+        is_container: newIsContainer
+      });
+      if (res.data?.prediction) {
+        setPredictedResult(res.data.prediction);
+      }
+    } catch (err) {
+      setCreateError(err.response?.data?.message || 'Error communicating with ML microservice.');
+    } finally {
+      setPredictingDuration(false);
+    }
+  };
+
+  const handleCreateTask = async (e) => {
+    e.preventDefault();
+    if (!newTitle.trim()) {
+      setCreateError('Task title is required.');
+      return;
+    }
+    if (!newAssignedTo) {
+      setCreateError('Assigned employee is required.');
+      return;
+    }
+
+    setSubmitting(true);
+    setCreateError(null);
+    try {
+      await createTask({
+        title: newTitle.trim(),
+        project: newProject.trim(),
+        plannedHours: Number(newPlannedHours) || 8,
+        priority: newPriority,
+        isContainer: newIsContainer,
+        assignedTo: newAssignedTo,
+        department: currentUser.department
+      });
+
+      setCreateModalOpen(false);
+      setNewTitle('');
+      setPredictedResult(null);
+      fetchTasks();
+    } catch (err) {
+      setCreateError(err.response?.data?.message || 'Failed to create task in database.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   return (
     <div>
       {/* ── Page Header ── */}
-      <div style={{ marginBottom: 24 }}>
-        <h1 style={{ fontFamily: 'var(--font-display)', fontSize: 24, fontWeight: 800, color: 'var(--text-primary)' }}>
-          Tasks & Project Catalog
-        </h1>
-        <p style={{ color: 'var(--text-muted)', fontSize: 13, marginTop: 4 }}>
-          Comprehensive index of 717,470 tasks with planned vs. elapsed duration variance and computed overlay metrics
-        </p>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 24, flexWrap: 'wrap', gap: 16 }}>
+        <div>
+          <h1 style={{ fontFamily: 'var(--font-display)', fontSize: 24, fontWeight: 800, color: 'var(--text-primary)' }}>
+            Tasks & Project Catalog
+          </h1>
+          <p style={{ color: 'var(--text-muted)', fontSize: 13, marginTop: 4 }}>
+            Comprehensive index of 717,470 tasks with planned vs. elapsed duration variance and computed overlay metrics
+          </p>
+        </div>
+
+        {canCreateTask && (
+          <button
+            onClick={() => setCreateModalOpen(true)}
+            style={{
+              background: '#2563eb',
+              color: '#ffffff',
+              border: 'none',
+              padding: '10px 18px',
+              borderRadius: 8,
+              fontWeight: 700,
+              fontSize: 13,
+              cursor: 'pointer',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              boxShadow: '0 2px 8px rgba(37,99,235,0.25)'
+            }}
+          >
+            ➕ Create New Task (ML Assisted)
+          </button>
+        )}
       </div>
 
       {/* ── Summary KPI Tiles ── */}
@@ -433,6 +549,184 @@ const TaskList = () => {
                 Close
               </button>
             </div>
+          </div>
+        </div>
+      )}
+      {/* ── Create Task with ML Estimation Modal (Phase 3) ── */}
+      {createModalOpen && (
+        <div className="modal-backdrop">
+          <div className="modal-content" style={{ maxWidth: 600 }}>
+            <div className="modal-header">
+              <div>
+                <h3 className="modal-title">➕ Create New Task</h3>
+                <p className="modal-subtitle">Assign work with AI-assisted duration estimation from historical Gryzzly priors</p>
+              </div>
+              <button className="modal-close" onClick={() => setCreateModalOpen(false)}>✕</button>
+            </div>
+
+            <form onSubmit={handleCreateTask}>
+              <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+                {createError && (
+                  <div style={{ background: '#fef2f2', border: '1px solid #fecaca', color: '#991b1b', padding: '10px 14px', borderRadius: 8, fontSize: 13 }}>
+                    ⚠️ {createError}
+                  </div>
+                )}
+
+                <div>
+                  <label style={{ display: 'block', fontSize: 12, fontWeight: 700, marginBottom: 4, color: 'var(--text-primary)' }}>
+                    Task Title *
+                  </label>
+                  <input
+                    className="form-input"
+                    placeholder="e.g. Implement authentication refresh rotation"
+                    value={newTitle}
+                    onChange={(e) => setNewTitle(e.target.value)}
+                    required
+                  />
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                  <div>
+                    <label style={{ display: 'block', fontSize: 12, fontWeight: 700, marginBottom: 4, color: 'var(--text-primary)' }}>
+                      Project Reference
+                    </label>
+                    <input
+                      className="form-input"
+                      placeholder="e.g. PROJ-ENTERPRISE"
+                      value={newProject}
+                      onChange={(e) => setNewProject(e.target.value)}
+                    />
+                  </div>
+
+                  <div>
+                    <label style={{ display: 'block', fontSize: 12, fontWeight: 700, marginBottom: 4, color: 'var(--text-primary)' }}>
+                      Planned Duration (Hours) *
+                    </label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min="0.5"
+                      max="200"
+                      className="form-input"
+                      value={newPlannedHours}
+                      onChange={(e) => setNewPlannedHours(e.target.value)}
+                      required
+                    />
+                  </div>
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                  <div>
+                    <label style={{ display: 'block', fontSize: 12, fontWeight: 700, marginBottom: 4, color: 'var(--text-primary)' }}>
+                      Priority
+                    </label>
+                    <select
+                      className="form-input"
+                      value={newPriority}
+                      onChange={(e) => setNewPriority(e.target.value)}
+                    >
+                      <option value="low">Low Priority</option>
+                      <option value="medium">Medium Priority</option>
+                      <option value="high">High Priority</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label style={{ display: 'block', fontSize: 12, fontWeight: 700, marginBottom: 4, color: 'var(--text-primary)' }}>
+                      Assignee *
+                    </label>
+                    <select
+                      className="form-input"
+                      value={newAssignedTo}
+                      onChange={(e) => setNewAssignedTo(e.target.value)}
+                      required
+                    >
+                      {employeesList.map(e => (
+                        <option key={e._id} value={e._id}>
+                          {e.name} ({e.department || 'Staff'})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 4 }}>
+                  <input
+                    type="checkbox"
+                    id="containerCheckbox"
+                    checked={newIsContainer}
+                    onChange={(e) => setNewIsContainer(e.target.checked)}
+                  />
+                  <label htmlFor="containerCheckbox" style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+                    Container task (holds sub-deliverables)
+                  </label>
+                </div>
+
+                {/* ── ML Inference Section ── */}
+                <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 8, padding: 12, marginTop: 4 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                    <span style={{ fontSize: 12, fontWeight: 700, color: '#1e293b' }}>
+                      🤖 AI Duration Prediction
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handlePredictDuration}
+                      disabled={predictingDuration}
+                      style={{
+                        background: '#e0e7ff',
+                        color: '#3730a3',
+                        border: '1px solid #c7d2fe',
+                        padding: '4px 10px',
+                        borderRadius: 6,
+                        fontSize: 11,
+                        fontWeight: 700,
+                        cursor: predictingDuration ? 'not-allowed' : 'pointer'
+                      }}
+                    >
+                      {predictingDuration ? 'Predicting...' : '⚡ Predict Duration (ML)'}
+                    </button>
+                  </div>
+
+                  {predictedResult ? (
+                    <div style={{ fontSize: 12, color: '#334155' }}>
+                      <div>Predicted: <strong>{predictedResult.predicted_duration_hours}h</strong> ({predictedResult.predicted_duration_minutes}m)</div>
+                      <div style={{ color: '#64748b', fontSize: 11, marginTop: 2 }}>
+                        Expected Window: [{predictedResult.confidence_interval_hours?.join(', ')}]h • Model: {predictedResult.model_name}
+                      </div>
+                    </div>
+                  ) : (
+                    <div style={{ fontSize: 11, color: '#94a3b8' }}>
+                      Click 'Predict Duration' to calculate ML estimates against trained HistGradientBoosting Regressor priors.
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="modal-footer">
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={() => setCreateModalOpen(false)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  style={{
+                    background: '#2563eb',
+                    color: '#ffffff',
+                    border: 'none',
+                    padding: '8px 18px',
+                    borderRadius: 6,
+                    fontWeight: 700,
+                    cursor: submitting ? 'not-allowed' : 'pointer'
+                  }}
+                >
+                  {submitting ? 'Creating...' : 'Create & Assign Task'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

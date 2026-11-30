@@ -1,6 +1,9 @@
 const Task     = require('../models/Task');
 const Employee = require('../models/Employee');
 const mongoose = require('mongoose');
+const crypto   = require('crypto');
+const mlService = require('../services/mlService');
+const { logAuditEvent } = require('../utils/auditLogger');
 
 exports.getAllTasks = async (req, res) => {
   try {
@@ -142,14 +145,54 @@ exports.getTask = async (req, res) => {
 
 exports.createTask = async (req, res) => {
   try {
-    const task = await Task.create({ ...req.body, assignedBy: req.user._id });
+    const taskData = { ...req.body, assignedBy: req.user._id };
+    if (!taskData.externalId) {
+      taskData.externalId = 'task_' + crypto.randomUUID();
+    }
+
+    // Phase 3 Machine Learning Task Duration Overlay
+    if (req.body.plannedHours && Number(req.body.plannedHours) > 0) {
+      try {
+        const mlRes = await mlService.predictTaskDuration({
+          planned_hours: Number(req.body.plannedHours),
+          project_id: req.body.project || undefined,
+          task_title: req.body.title,
+          is_container: !!req.body.isContainer
+        });
+        const pred = mlRes?.prediction || mlRes;
+        if (pred && pred.predicted_duration_hours !== undefined) {
+          taskData.mlPredictedHours = pred.predicted_duration_hours;
+          taskData.mlPlanningWindow = pred.confidence_interval_hours || pred.planning_range_hours;
+          taskData.mlPredictionModel = pred.model_name;
+        }
+      } catch (mlErr) {
+        // Non-blocking: continue task creation even if ML microservice is busy
+        console.warn('ML Task Duration inference overlay notice:', mlErr.message);
+      }
+    }
+
+    const task = await Task.create(taskData);
 
     // Increment employee tasksAssigned counter
     if (task.assignedTo) {
       await Employee.findByIdAndUpdate(task.assignedTo, { $inc: { tasksAssigned: 1 } });
     }
 
-    await task.populate('assignedTo', 'name role');
+    await task.populate('assignedTo', 'name role email');
+
+    // Audit log
+    await logAuditEvent(req, {
+      action: 'TASK_CREATE',
+      targetModel: 'Task',
+      targetId: task._id,
+      description: `Task "${task.title}" created with planned duration ${task.plannedHours || 0}h`
+    });
+
+    // Real-time dispatch via Socket.IO
+    if (req.io && task.assignedTo) {
+      req.io.to(`user_${task.assignedTo._id || task.assignedTo}`).emit('task_assigned', task);
+    }
+
     res.status(201).json(task);
   } catch (err) {
     res.status(400).json({ message: err.message });

@@ -6,6 +6,7 @@ const express    = require('express');
 const http       = require('http');
 const cors       = require('cors');
 const morgan     = require('morgan');
+const cookieParser = require('cookie-parser');
 const { Server } = require('socket.io');
 const connectDB  = require('./config/db');
 
@@ -109,7 +110,12 @@ app.use((req, res, next) => {
 
 // ── Global Middleware ─────────────────────────────────────────────────────────
 app.use(cors(corsOptions));
+app.use(cookieParser());
 app.use(express.json({ limit: '10mb' }));
+app.use((req, res, next) => {
+  req.io = io;
+  next();
+});
 if (process.env.NODE_ENV === 'production') {
   app.use(morgan(':remote-addr - :remote-user [:date[iso]] ":method :url HTTP/:http-version" :status :res[content-length] - :response-time ms'));
 } else {
@@ -240,23 +246,64 @@ app.get('/api/health', (req, res) => {
   });
 });
 
-// ── Socket.io — Real-time Events ─────────────────────────────────────────────
-io.on('connection', (socket) => {
-  console.log('🔌 Client connected:', socket.id);
+// ── Socket.io — Real-time Authenticated Events (Phase 3 Security) ─────────────
+io.use(async (socket, next) => {
+  try {
+    const rawToken = socket.handshake.auth?.token ||
+      socket.handshake.headers?.authorization?.replace(/^Bearer\s+/i, '') ||
+      socket.handshake.query?.token;
 
-  // Employee status change
+    if (!rawToken) {
+      return next(new Error('Authentication error: Missing token'));
+    }
+
+    const decoded = jwt.verify(rawToken, process.env.JWT_SECRET || 'empmonitorsecret');
+    const emp = await Employee.findById(decoded.id).select('-password');
+    if (!emp || emp.status === 'disabled' || emp.status === 'terminated') {
+      return next(new Error('Authentication error: Invalid or inactive user'));
+    }
+
+    socket.user = emp;
+    next();
+  } catch (err) {
+    next(new Error('Authentication error: ' + err.message));
+  }
+});
+
+io.on('connection', (socket) => {
+  const user = socket.user;
+  console.log(`🔌 Authenticated socket connected: ${socket.id} (${user?.email}, ${user?.role})`);
+
+  // User-isolated room
+  socket.join(`user_${user._id}`);
+
+  // Department-isolated room
+  if (user.department) {
+    socket.join(`dept_${user.department}`);
+  }
+
+  // Admin global room
+  if (user.isAdmin || user.role === 'admin') {
+    socket.join('admin_room');
+  }
+
+  // Employee status change (authorized)
   socket.on('status_change', (data) => {
-    io.emit('status_updated', data);
+    io.emit('status_updated', { ...data, actor: user._id, department: user.department });
   });
 
-  // New activity
+  // New activity (department-scoped / admin-scoped)
   socket.on('new_activity', (data) => {
-    io.emit('activity_feed', data);
+    if (user.isAdmin) {
+      io.emit('activity_feed', data);
+    } else {
+      io.to(`dept_${user.department}`).to('admin_room').emit('activity_feed', data);
+    }
   });
 
   // Inactivity alert
   socket.on('inactivity_alert', (data) => {
-    io.emit('admin_alert', { type: 'inactivity', ...data });
+    io.to('admin_room').emit('admin_alert', { type: 'inactivity', ...data, department: user.department });
   });
 
   socket.on('disconnect', () => {

@@ -5,6 +5,8 @@ const LeaveLedger = require('../models/LeaveLedger');
 const Holiday = require('../models/Holiday');
 const WorkSchedule = require('../models/WorkSchedule');
 const Employee = require('../models/Employee');
+const NotificationLog = require('../models/NotificationLog');
+const { logAuditEvent } = require('../utils/auditLogger');
 const { sendLeaveApplicationAlert, sendLeaveStatusNotification } = require('../utils/emailService');
 
 /**
@@ -710,6 +712,33 @@ exports.applyLeave = async (req, res) => {
       leaveId: leave._id
     }).catch(e => console.error('Error dispatching leave application email:', e));
 
+    // Phase 3 Real-time Notification Log & Socket.IO Dispatch
+    try {
+      const notif = await NotificationLog.create({
+        recipient: notifyEmail,
+        employee: req.user._id,
+        employeeName: req.user.name,
+        notificationType: 'leave_application',
+        emailSubject: `New Leave Application: ${req.user.name} (${policy.name})`,
+        emailBodyPreview: `Requested ${totalDays} day(s) from ${startStr} to ${endStr}: ${reason.trim()}`,
+        deliveryStatus: 'sent',
+        sentAt: new Date()
+      });
+      if (req.io) {
+        if (req.user.department) req.io.to(`dept_${req.user.department}`).emit('notification', notif);
+        req.io.to('admin_room').emit('notification', notif);
+      }
+    } catch (e) {
+      console.warn('Notification log notice:', e.message);
+    }
+
+    await logAuditEvent(req, {
+      action: 'LEAVE_APPLY',
+      targetModel: 'Leave',
+      targetId: leave._id,
+      description: `Applied for ${totalDays} day(s) of ${policy.name}`
+    });
+
     res.status(201).json({
       success: true,
       message: `Leave application submitted successfully for ${totalDays} working day(s).`,
@@ -901,6 +930,32 @@ exports.approveLeave = async (req, res) => {
       }).catch(e => console.error('Error dispatching leave approval email:', e));
     }
 
+    // Phase 3 Real-time Notification Log & Socket.IO Dispatch
+    try {
+      const notif = await NotificationLog.create({
+        recipient: updatedLeave.employeeEmail || 'employee@company.com',
+        employee: updatedLeave.employee,
+        employeeName: updatedLeave.employeeName || 'Staff Member',
+        notificationType: 'leave_status_update',
+        emailSubject: `Leave Request Approved: ${updatedLeave.leaveType || 'Leave'}`,
+        emailBodyPreview: `Your leave request for ${updatedLeave.days || updatedLeave.totalDays} day(s) was approved by ${req.user.name}.`,
+        deliveryStatus: 'sent',
+        sentAt: new Date()
+      });
+      if (req.io) {
+        req.io.to(`user_${updatedLeave.employee}`).emit('notification', notif);
+      }
+    } catch (e) {
+      console.warn('Notification log notice:', e.message);
+    }
+
+    await logAuditEvent(req, {
+      action: 'LEAVE_APPROVE',
+      targetModel: 'Leave',
+      targetId: updatedLeave._id,
+      description: `Approved leave application for ${updatedLeave.employeeName || 'Employee'}`
+    });
+
     res.json({
       success: true,
       message: isFinalApproval ? 'Leave fully approved and balance deducted.' : 'Leave approved and moved to next approval tier.',
@@ -976,6 +1031,32 @@ exports.rejectLeave = async (req, res) => {
         leaveId: leave._id
       }).catch(e => console.error('Error dispatching rejection email:', e));
     }
+
+    // Phase 3 Real-time Notification Log & Socket.IO Dispatch
+    try {
+      const notif = await NotificationLog.create({
+        recipient: leave.employeeEmail || 'employee@company.com',
+        employee: leave.employee,
+        employeeName: leave.employeeName || 'Staff Member',
+        notificationType: 'leave_status_update',
+        emailSubject: `Leave Request Rejected: ${leave.leaveType || 'Leave'}`,
+        emailBodyPreview: `Your leave request for ${leave.days || leave.totalDays} day(s) was rejected by ${req.user.name}. Reason: ${comments || 'No comment provided'}`,
+        deliveryStatus: 'sent',
+        sentAt: new Date()
+      });
+      if (req.io) {
+        req.io.to(`user_${leave.employee}`).emit('notification', notif);
+      }
+    } catch (e) {
+      console.warn('Notification log notice:', e.message);
+    }
+
+    await logAuditEvent(req, {
+      action: 'LEAVE_REJECT',
+      targetModel: 'Leave',
+      targetId: leave._id,
+      description: `Rejected leave application for ${leave.employeeName || 'Employee'}`
+    });
 
     res.json({ success: true, message: 'Leave request rejected.', leave });
   } catch (err) {

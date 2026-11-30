@@ -1,5 +1,7 @@
 import React from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
+import { logoutUser } from '../services/api';
+import { disconnectSocket } from '../services/socket';
 
 const adminNavItems = [
   { path: '/dashboard',        icon: '📊', label: 'Overview' },
@@ -56,7 +58,13 @@ const Sidebar = () => {
     ];
   }
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    try {
+      await logoutUser();
+    } catch (e) {
+      // ignore
+    }
+    disconnectSocket();
     localStorage.removeItem('emp_token');
     localStorage.removeItem('emp_user');
     navigate('/login');
