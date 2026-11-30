@@ -161,82 +161,127 @@ exports.refreshToken = async (req, res) => {
     const tokenHash = hashToken(rawToken);
     const now = new Date();
 
-    // Concurrency Protection: Check for active, unconsumed token
-    const activeToken = (emp.refreshTokens || []).find(
-      t => t.tokenHash === tokenHash && !t.isConsumed && t.expiresAt > now
+    // Prepare rotated credentials
+    const newAccessToken = generateAccessToken(emp);
+    const newRefreshToken = generateRefreshToken(emp);
+    const newTokenHash = hashToken(newRefreshToken);
+
+    const ip = (req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '127.0.0.1').split(',')[0].trim();
+    const userAgent = String(req.headers['user-agent'] || '').substring(0, 200);
+
+    // Concurrency Protection: Atomically claim active unconsumed token
+    const claimResult = await Employee.findOneAndUpdate(
+      {
+        _id: emp._id,
+        refreshTokenVersion: decoded.tokenVersion || 0,
+        status: { $nin: ['disabled', 'terminated'] },
+        refreshTokens: {
+          $elemMatch: {
+            tokenHash: tokenHash,
+            isConsumed: { $ne: true },
+            expiresAt: { $gt: now }
+          }
+        }
+      },
+      {
+        $set: {
+          'refreshTokens.$[elem].isConsumed': true,
+          'refreshTokens.$[elem].consumedAt': now,
+          'refreshTokens.$[elem].replacementToken': newAccessToken,
+          'refreshTokens.$[elem].replacementHash': newTokenHash
+        }
+      },
+      {
+        arrayFilters: [{ 'elem.tokenHash': tokenHash, 'elem.isConsumed': { $ne: true } }],
+        new: true
+      }
     );
 
-    if (activeToken) {
-      // Single-use token rotation: mark active token as consumed
-      const newAccessToken = generateAccessToken(emp);
-      const newRefreshToken = generateRefreshToken(emp);
-      const newTokenHash = hashToken(newRefreshToken);
-
-      const ip = (req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '127.0.0.1').split(',')[0].trim();
-      const userAgent = String(req.headers['user-agent'] || '').substring(0, 200);
-
-      activeToken.isConsumed = true;
-      activeToken.consumedAt = now;
-      activeToken.replacementToken = newAccessToken;
-      activeToken.replacementHash = newTokenHash;
-
-      emp.refreshTokens.push({
-        tokenHash: newTokenHash,
-        expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
-        userAgent,
-        ipAddress: ip,
-        createdAt: now,
-        isConsumed: false
-      });
-
-      // Prune consumed tokens older than 60s and expired tokens
-      const cutoff = new Date(Date.now() - 60 * 1000);
-      emp.refreshTokens = emp.refreshTokens.filter(
-        t => (!t.isConsumed || (t.consumedAt && t.consumedAt > cutoff)) && t.expiresAt > now
+    if (claimResult) {
+      // Record the newly rotated session token in database
+      await Employee.updateOne(
+        { _id: emp._id },
+        {
+          $push: {
+            refreshTokens: {
+              tokenHash: newTokenHash,
+              expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+              userAgent,
+              ipAddress: ip,
+              createdAt: now,
+              isConsumed: false
+            }
+          }
+        }
       );
 
-      await emp.save();
+      // Asynchronously prune expired and stale consumed tokens (older than 60s)
+      Employee.updateOne(
+        { _id: emp._id },
+        {
+          $pull: {
+            refreshTokens: {
+              $or: [
+                { expiresAt: { $lt: now } },
+                { isConsumed: true, consumedAt: { $lt: new Date(Date.now() - 60 * 1000) } }
+              ]
+            }
+          }
+        }
+      ).exec().catch(() => {});
+
       setRefreshCookie(res, newRefreshToken);
 
       return res.json({
         token: newAccessToken,
         refreshToken: newRefreshToken,
         user: {
-          id: emp._id,
-          name: emp.name,
-          email: emp.email,
-          role: emp.role,
-          department: emp.department,
-          isAdmin: !!emp.isAdmin
+          id: claimResult._id,
+          name: claimResult.name,
+          email: claimResult.email,
+          role: claimResult.role,
+          department: claimResult.department,
+          isAdmin: !!claimResult.isAdmin
         }
       });
     }
 
+    // Atomic update returned null: token was already consumed or does not exist
+    const currentEmp = await Employee.findById(emp._id);
+    if (!currentEmp) {
+      return res.status(401).json({ message: 'Employee account not found.' });
+    }
+
+    if ((currentEmp.refreshTokenVersion || 0) !== (decoded.tokenVersion || 0)) {
+      return res.status(403).json({ message: 'Session invalidated. Please log in again.' });
+    }
+
     // In-Flight Multi-Tab Concurrency Window (30 seconds grace period)
-    const recentlyConsumed = (emp.refreshTokens || []).find(
+    const recentlyConsumed = (currentEmp.refreshTokens || []).find(
       t => t.tokenHash === tokenHash && t.isConsumed && t.consumedAt && (Date.now() - t.consumedAt.getTime()) < 30000
     );
 
     if (recentlyConsumed) {
-      const activeAccessToken = recentlyConsumed.replacementToken || generateAccessToken(emp);
+      const activeAccessToken = recentlyConsumed.replacementToken || generateAccessToken(currentEmp);
       return res.json({
         token: activeAccessToken,
         refreshToken: rawToken,
         user: {
-          id: emp._id,
-          name: emp.name,
-          email: emp.email,
-          role: emp.role,
-          department: emp.department,
-          isAdmin: !!emp.isAdmin
+          id: currentEmp._id,
+          name: currentEmp.name,
+          email: currentEmp.email,
+          role: currentEmp.role,
+          department: currentEmp.department,
+          isAdmin: !!currentEmp.isAdmin
         }
       });
     }
 
     // Security Breach: Token reuse detected outside grace window -> Revoke all active sessions
-    emp.refreshTokens = [];
-    emp.refreshTokenVersion = (emp.refreshTokenVersion || 0) + 1;
-    await emp.save();
+    await Employee.findByIdAndUpdate(emp._id, {
+      $set: { refreshTokens: [] },
+      $inc: { refreshTokenVersion: 1 }
+    });
     res.clearCookie('refreshToken', { path: '/api' });
 
     await logAuditEvent(req, {
@@ -329,9 +374,22 @@ exports.changePassword = async (req, res) => {
 
     emp.password = newPassword;
     emp.mustChangePassword = false;
+    emp.refreshTokenVersion = (emp.refreshTokenVersion || 0) + 1;
+    emp.refreshTokens = [];
     await emp.save();
 
-    res.json({ success: true, message: 'Password updated successfully.' });
+    res.clearCookie('refreshToken', { path: '/api' });
+
+    await logAuditEvent(req, {
+      action: 'AUTH_PASSWORD_CHANGED',
+      targetModel: 'Employee',
+      targetId: emp._id,
+      actor: emp,
+      status: 'success',
+      description: `Password updated and all active refresh sessions revoked for ${emp.email}`
+    });
+
+    res.json({ success: true, message: 'Password updated successfully. All other sessions have been logged out.' });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }

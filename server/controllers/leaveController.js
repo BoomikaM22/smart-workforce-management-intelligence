@@ -11,6 +11,22 @@ const { sendLeaveApplicationAlert, sendLeaveStatusNotification } = require('../u
 
 /**
  * MongoDB Transaction Runner with graceful standalone fallback (Part A Item 2)
+ *
+ * ARCHITECTURAL ACID NOTE:
+ * MongoDB multi-document transactions require a replica set or sharded cluster.
+ * In a single-instance development or standalone environment without replica sets,
+ * calling session.startTransaction() throws:
+ * "Transaction numbers are only allowed on a replica set member or mongos".
+ *
+ * In such standalone environments, withTransaction catches this specific error,
+ * aborts the invalid session, logs a warning, and executes workFn(null) sequentially.
+ *
+ * In standalone fallback mode:
+ * - Single-document writes retain atomic ACID guarantees (native to MongoDB).
+ * - Multi-document sequences (e.g. Leave update + LeaveLedger consumption) execute
+ *   sequentially without distributed rollback if a partial failure occurs.
+ * - For production deployments with strict multi-document ACID requirements,
+ *   a MongoDB replica set (min 3 nodes or 1 node + arbiter) MUST be configured.
  */
 const withTransaction = async (workFn) => {
   const session = await mongoose.startSession();
@@ -25,6 +41,7 @@ const withTransaction = async (workFn) => {
     }
     // If running on a standalone MongoDB without replica set, execute without transaction
     if (err.message && (err.message.includes('replica set') || err.message.includes('Transaction numbers'))) {
+      console.warn('⚠️  [MongoDB Standalone Fallback] Transaction numbers only allowed on replica sets. Executing multi-document operations sequentially without atomic rollback.');
       return await workFn(null);
     }
     throw err;

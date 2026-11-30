@@ -344,22 +344,47 @@ io.on('connection', (socket) => {
   });
 });
 
-// ── Inactivity Check (every 5 min) ───────────────────────────────────────────
-setInterval(async () => {
-  const threshold = new Date(Date.now() - 30 * 60 * 1000); // 30 min
+// ── Inactivity Check (every 5 min with Cooldown Deduplication) ────────────────
+// ARCHITECTURAL NOTE:
+// In clustered or multi-instance deployments, this cron must either run on a
+// single designated worker node or synchronize using a distributed lock (e.g. Redis).
+const inactivityAlertCooldowns = new Map(); // employeeId -> timestamp
+
+const inactivityInterval = setInterval(async () => {
+  const threshold = new Date(Date.now() - 30 * 60 * 1000); // 30 min inactivity threshold
+  const alertCooldown = 60 * 60 * 1000; // 1-hour cooldown per inactive employee
+  const now = Date.now();
+
   try {
     const inactive = await Employee.find({
       status: 'active',
       lastSeen: { $lt: threshold },
-    }).select('name email');
+    }).select('name email lastSeen department');
 
     inactive.forEach(emp => {
-      io.to('admin_room').emit('admin_alert', {
-        type: 'inactivity',
-        employee: emp.name,
-        message: `${emp.name} inactive for 30+ minutes`,
-      });
+      const empId = emp._id.toString();
+      const lastAlerted = inactivityAlertCooldowns.get(empId) || 0;
+      if (now - lastAlerted >= alertCooldown) {
+        inactivityAlertCooldowns.set(empId, now);
+        io.to('admin_room').emit('admin_alert', {
+          type: 'inactivity',
+          employee: emp.name,
+          employeeId: emp._id,
+          department: emp.department,
+          lastSeen: emp.lastSeen,
+          message: `${emp.name} inactive for 30+ minutes`,
+        });
+      }
     });
+
+    // Prune stale cache entries (> 24 hours) to prevent memory growth
+    if (inactivityAlertCooldowns.size > 5000) {
+      for (const [id, ts] of inactivityAlertCooldowns.entries()) {
+        if (now - ts > 24 * 60 * 60 * 1000) {
+          inactivityAlertCooldowns.delete(id);
+        }
+      }
+    }
   } catch (err) {
     console.error('Inactivity check error:', err.message);
   }
@@ -376,6 +401,7 @@ server.listen(PORT, () => {
 // ── Graceful Shutdown (Phase 10 Production Hardening) ─────────────────────────
 const gracefulShutdown = (signal) => {
   console.log(`\n🛑 Received ${signal}. Starting graceful shutdown...`);
+  clearInterval(inactivityInterval);
   server.close(async () => {
     console.log('HTTP and Socket.io server closed.');
     try {
@@ -397,3 +423,5 @@ const gracefulShutdown = (signal) => {
 
 process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
 process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+
+module.exports = { app, server, io };
