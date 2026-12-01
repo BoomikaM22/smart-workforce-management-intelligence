@@ -9,6 +9,7 @@ import Login            from './pages/Login';
 import Dashboard        from './pages/Dashboard';
 import ManagerDashboard from './pages/ManagerDashboard';
 import AIAssistant      from './pages/AIAssistant';
+import WorkforceAgent   from './pages/WorkforceAgent';
 import AddEmployee      from './pages/AddEmployee';
 import EmployeeList     from './pages/EmployeeList';
 import ActivityMonitor  from './pages/ActivityMonitor';
@@ -63,6 +64,7 @@ const AppLayout = () => {
             <Route path="/leave"            element={<Leave />} />
             <Route path="/analytics"        element={<Analytics />} />
             <Route path="/ai-assistant"     element={<AIAssistant />} />
+            <Route path="/workforce-agent"  element={<WorkforceAgent />} />
             <Route path="/profile"          element={<Profile />} />
             <Route path="/add-employee"     element={<AddEmployee />} />
             <Route path="*"                 element={<Navigate to={isManager ? "/manager/dashboard" : "/dashboard"} replace />} />

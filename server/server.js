@@ -22,6 +22,7 @@ const analyticsRoutes  = require('./routes/analyticsRoutes');
 const managerRoutes    = require('./routes/managerRoutes');
 const mlRoutes         = require('./routes/mlRoutes');
 const aiRoutes         = require('./routes/aiRoutes');
+const agentRoutes      = require('./routes/agentRoutes');
 
 const Employee  = require('./models/Employee');
 const { verifyToken } = require('./config/jwtConfig');
@@ -193,6 +194,7 @@ app.use('/api/analytics', analyticsRoutes);
 app.use('/api/manager',   managerRoutes);
 app.use('/api/ml',        mlRoutes);
 app.use('/api/ai',        rateLimiter(60000, 40), aiRoutes);
+app.use('/api/agent',     rateLimiter(60000, 40), agentRoutes);
 
 // ── Health & Operational Telemetry Check (Phase 9 Hardening) ────────────────
 app.get('/api/health', (req, res) => {

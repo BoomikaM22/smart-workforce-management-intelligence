@@ -14,6 +14,7 @@ const adminNavItems = [
   { path: '/leave',            icon: '🏖️', label: 'Leave Management' },
   { path: '/analytics',        icon: '📈', label: 'Analytics & Reports' },
   { path: '/ai-assistant',     icon: '🤖', label: 'AI Assistant', badge: 'New' },
+  { path: '/workforce-agent',  icon: '🧠', label: 'Workforce Agent', badge: 'AI' },
   { path: '/profile',          icon: '⚙️', label: 'Settings' },
 ];
 
@@ -48,6 +49,7 @@ const Sidebar = () => {
       { path: '/tasks',             icon: '📋', label: 'Department Tasks' },
       { path: '/activity-monitor',  icon: '⚡', label: 'Team Activity' },
       { path: '/ai-assistant',      icon: '🤖', label: 'AI Assistant' },
+      { path: '/workforce-agent',   icon: '🧠', label: 'Workforce Agent', badge: 'AI' },
       { path: '/profile',           icon: '⚙️', label: 'Settings' },
     ];
   } else if (!isAdmin) {
@@ -57,6 +59,7 @@ const Sidebar = () => {
       { path: '/leave',             icon: '🏖️', label: 'My Leaves' },
       { path: '/tasks',             icon: '📋', label: 'My Tasks' },
       { path: '/ai-assistant',      icon: '🤖', label: 'AI Assistant' },
+      { path: '/workforce-agent',   icon: '🧠', label: 'Workforce Agent', badge: 'AI' },
       { path: '/profile',           icon: '⚙️', label: 'Settings' },
     ];
   }

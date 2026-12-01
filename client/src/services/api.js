@@ -217,4 +217,16 @@ export const assignTaskSmart           = (id, data) => API.post(`/tasks/${id}/as
 export const getTaskAssignmentHistory  = (id) => API.get(`/tasks/${id}/assignment-history`);
 export const getAdminOverview          = () => API.get('/analytics/admin-overview');
 
+// ── SWMI Phase 11 Agentic AI Workforce Operations ─────────
+export const agentChat                 = (data) => API.post('/agent/chat', data);
+export const agentAnalyzeWorkload      = (data) => API.post('/agent/analyze/workload', data);
+export const agentAnalyzeTasks         = (data) => API.post('/agent/analyze/tasks', data);
+export const agentAnalyzeDepartment    = (data) => API.post('/agent/analyze/department', data);
+export const getAgentProposals         = (params) => API.get('/agent/proposals', { params });
+export const getAgentProposalById      = (id) => API.get(`/agent/proposals/${id}`);
+export const approveAgentProposal      = (id) => API.post(`/agent/proposals/${id}/approve`);
+export const rejectAgentProposal       = (id, reason) => API.post(`/agent/proposals/${id}/reject`, { reason });
+export const executeAgentProposal      = (id) => API.post(`/agent/proposals/${id}/execute`);
+export const getAgentExecutions        = (params) => API.get('/agent/executions', { params });
+
 export default API;
