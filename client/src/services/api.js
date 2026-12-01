@@ -229,4 +229,20 @@ export const rejectAgentProposal       = (id, reason) => API.post(`/agent/propos
 export const executeAgentProposal      = (id) => API.post(`/agent/proposals/${id}/execute`);
 export const getAgentExecutions        = (params) => API.get('/agent/executions', { params });
 
+// ── SWMI Phase 12 Activity Monitoring & 50 Demo Employees ─
+export const postMonitoringEvent         = (data) => API.post('/monitoring/events', data);
+export const getSelfActivity             = () => API.get('/monitoring/self');
+export const getMonitoringDashboard      = (params) => API.get('/monitoring/dashboard', { params });
+export const checkMonitoringTimeouts     = (data) => API.post('/monitoring/check-timeouts', data);
+export const acknowledgeActivityAlert    = (id) => API.post(`/monitoring/alerts/${id}/acknowledge`);
+export const resolveActivityAlert        = (id, notes) => API.post(`/monitoring/alerts/${id}/resolve`, { notes });
+export const updateMonitoringConfig      = (data) => API.put('/monitoring/config', data);
+export const sendDailySummaryEmail       = (data) => API.post('/monitoring/daily-summary', data);
+export const exportActivityMonitoringCSV = (params) => API.get('/monitoring/export/csv', { params, responseType: 'blob' });
+export const getDemoEmployees            = (params) => API.get('/monitoring/demo-employees', { params });
+export const getDemoEmployeeActivity     = (id) => API.get(`/monitoring/demo-employees/${id}/activity`);
+export const resetDemoEmployeeCreds      = (id) => API.post(`/monitoring/demo-employees/${id}/reset-credentials`);
+export const exportDemoCredentialsOnce   = () => API.post('/monitoring/demo-employees/export-credentials');
+export const exportDemoDirectoryCSV      = () => API.get('/monitoring/demo-employees/export/csv', { responseType: 'blob' });
+
 export default API;

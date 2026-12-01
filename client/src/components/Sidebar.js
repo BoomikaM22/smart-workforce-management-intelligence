@@ -15,6 +15,8 @@ const adminNavItems = [
   { path: '/analytics',        icon: '📈', label: 'Analytics & Reports' },
   { path: '/ai-assistant',     icon: '🤖', label: 'AI Assistant', badge: 'New' },
   { path: '/workforce-agent',  icon: '🧠', label: 'Workforce Agent', badge: 'AI' },
+  { path: '/admin/demo-employees', icon: '🪪', label: 'Demo Employees', badge: '50' },
+  { path: '/admin/activity-monitoring', icon: '📡', label: 'Activity Alerts', badge: 'Live' },
   { path: '/profile',          icon: '⚙️', label: 'Settings' },
 ];
 
@@ -50,6 +52,7 @@ const Sidebar = () => {
       { path: '/activity-monitor',  icon: '⚡', label: 'Team Activity' },
       { path: '/ai-assistant',      icon: '🤖', label: 'AI Assistant' },
       { path: '/workforce-agent',   icon: '🧠', label: 'Workforce Agent', badge: 'AI' },
+      { path: '/manager/activity-monitoring', icon: '📡', label: 'Dept Activity Alerts', badge: 'Live' },
       { path: '/profile',           icon: '⚙️', label: 'Settings' },
     ];
   } else if (!isAdmin) {
@@ -58,8 +61,10 @@ const Sidebar = () => {
       { path: '/attendance',        icon: '🕒', label: 'My Attendance' },
       { path: '/leave',             icon: '🏖️', label: 'My Leaves' },
       { path: '/tasks',             icon: '📋', label: 'My Tasks' },
+      { path: '/my-activity',       icon: '📡', label: 'My Activity' },
       { path: '/ai-assistant',      icon: '🤖', label: 'AI Assistant' },
       { path: '/workforce-agent',   icon: '🧠', label: 'Workforce Agent', badge: 'AI' },
+      { path: '/manager/activity-monitoring', icon: '📡', label: 'Dept Activity Alerts', badge: 'Live' },
       { path: '/profile',           icon: '⚙️', label: 'Settings' },
     ];
   }

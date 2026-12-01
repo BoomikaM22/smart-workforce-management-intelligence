@@ -1,110 +1,312 @@
-# SWMI — Phase 11: Agentic AI Workforce Operations & Intelligent Task Orchestration
+# SWMI PHASE 12 — COMPLETE IMPLEMENTATION PROMPT
 
-## 1. Overview
-Phase 11 upgrades the Smart Workforce Management & Intelligence Platform (SWMI) from a read-only AI Workforce Analytics Assistant into a controlled, tool-using **Agentic AI Workforce Operations** system following the deterministic lifecycle:
+**Project:** Smart Workforce Management & Intelligence Platform  
+**Phase:** 12 — Employee Activity Monitoring, 50 Demo Employee Accounts & Automated Manager Email Alerts  
+**Role:** Senior Full-Stack Architect, Backend Engineer, Frontend Engineer, Security Engineer and QA Lead.
 
-**Observe → Analyse → Plan → Recommend → Explain → Request Approval → Execute → Audit.**
+## Repository Protection
 
-All workforce mutations (task reassignments and triage assignments) require explicit **Human-in-the-Loop (HITL)** approval and separate execution by an authorized **Manager** (strictly within their department) or **Administrator**.
+Repository: `/Users/padmanaban/Desktop/employee-monitoring-system`
 
----
+Starting baseline: `feat/phase-8-production-hardening` and its verified commit.
 
-## 2. Architecture
-```mermaid
-flowchart LR
-    UI["React 18 UI\n(/workforce-agent)"] -->|"JWT + REST"| Routes["/api/agent/*\n(agentRoutes.js)"]
-    Routes --> Validator["agentValidators.js\n(NoSQL & Input Guard)"]
-    Validator --> Ctrl["agentController.js"]
-    Ctrl --> Agent["workforceAgentService.js\n(Planner + Context + Explanation)"]
-    Agent --> Registry["agentToolRegistry.js\n(16 Allowlisted Tools)"]
-    Registry --> Smart["smartAssignmentService.js"]
-    Registry --> ML["mlService.js -> FastAPI\n(HistGradientBoosting & IsolationForest)"]
-    Ctrl --> Approval["agentApprovalService.js\n(AgentProposal + SHA-256 Integrity)"]
-    Ctrl --> Exec["agentExecutionService.js\n(AgentExecution + dbTransaction + AuditLog)"]
-    Exec -->|"dept_ / admin_room"| Socket["Socket.IO Server"]
-```
+1. Inspect the actual repository before implementation.
+2. Create a separate branch named `feat/phase-12-employee-activity-monitoring`.
+3. Never modify the verified baseline branch.
+4. Never mutate the production `emp-monitor` database.
+5. Use only an isolated demo/test database.
+6. Preserve all existing authentication, RBAC, AI, ML, Socket.IO, notification and audit functionality.
+7. Do not claim that an existing feature is implemented without verifying its source code.
 
----
+## Mandatory Feature Group 1 — Browser Tab Monitoring
 
-## 3. Agent Workflow & Planning Process
-1. **Prompt & Injection Guard (`agentPolicyService.js`):** Validates message length (`<= 1000` chars) and blocks prompt-injection, NoSQL operator injection, and tool-override attempts.
-2. **Intent Classification (`agentPlanner.js`):** Maps natural-language requests into structured operational intents (`workload_rebalance`, `workload_analysis`, `task_triage`, `overdue_triage`, `unassigned_triage`, `duration_prediction`, `proposal_status`, `general_overview`).
-3. **Bounded Tool Execution (`agentToolRegistry.js`):** Invokes only allowlisted read/action tools with `MAX_AGENT_ITERATIONS = 6` and `MAX_PROPOSAL_ACTIONS = 15`.
-4. **AI Provider Compatibility:** Preserves `grounded-local` (zero external API keys required) as well as optional `anthropic` and `openai` provider configuration.
+Implement browser activity detection using:
+- `visibilitychange`
+- `document.visibilityState`
+- `window.blur`
+- `window.focus`
+- page lifecycle events
 
----
+Record:
+- Employee ID
+- User ID
+- Department
+- Session ID
+- Event type
+- Event timestamp
+- Away duration
+- Return timestamp
 
-## 4. Allowlisted Tool Registry (16 Tools)
-### Read-Only Tools (1–10)
-1. `getDepartmentWorkload` — Department employees with active counts, planned hours, capacity ratio.
-2. `getEmployeeWorkload` — Single authorized employee workload summary.
-3. `getOverdueTasks` — Overdue tasks within authorized scope.
-4. `getUnassignedTasks` — Unassigned active tasks within authorized scope.
-5. `getTaskDetails` — Detailed metadata for a single authorized task.
-6. `predictTaskDuration` — Calls FastAPI `HistGradientBoostingRegressor` (`/predict/task-duration`).
-7. `detectWorkloadAnomalies` — Calls FastAPI `IsolationForest` (`/detect/workload-anomaly`).
-8. `recommendTaskAssignees` — Calls `smartAssignmentService.recommendAssignees` (top 3 candidates).
-9. `getDepartmentTaskSummary` — Pending, in-progress, overdue, and unassigned counts.
-10. `getEmployeeAvailability` — Non-leave teammates with available capacity.
+Distinguish tab visibility from window focus.
 
-### Action & Governance Tools (11–16)
-11. `createReassignmentProposal` — Persists `AgentProposal` with `PENDING_APPROVAL` and SHA-256 `integrityHash`.
-12. `approveReassignment` — Atomic `PENDING_APPROVAL -> APPROVED` transition.
-13. `rejectReassignment` — Atomic `PENDING_APPROVAL -> REJECTED` transition.
-14. `executeApprovedReassignment` — Atomic `APPROVED -> EXECUTING -> EXECUTED` execution via `smartAssignmentService.assignTaskToEmployee`.
-15. `getProposalStatus` — Retrieves proposal state and integrity metadata.
-16. `getAgentExecutionHistory` — Paginated `AgentExecution` records.
+Do not assume that losing focus proves the employee stopped working.
 
----
+## Mandatory Feature Group 2 — Application Exit and Inactivity
 
-## 5. ML Integration & Algorithms
-- **Workload Rebalancing (`analyzeWorkload`):** Combines `IsolationForest` anomaly classification (`Normal Workload`, `Elevated Workload`, `High Workload Anomaly`) with heuristic capacity ratios (`activeTaskCount >= maxConcurrentTasks`). Excludes completed tasks and employees on approved leave. When FastAPI is unreachable, reports `mlAvailable: false` without fabricating ML scores.
-- **Proactive Task Triage (`analyzeTasks`):** Scans overdue, unassigned, and urgent high-priority tasks, retrieves `HistGradientBoostingRegressor` duration estimates, flags unrealistic planned durations, and ranks up to 3 eligible candidates via `smartAssignmentService.js`.
+Implement:
+- Best-effort page exit detection.
+- Browser minimize detection where observable.
+- Client heartbeat.
+- Server-side heartbeat timeout.
+- Network disconnection detection.
+- Application return detection.
+- Session reconciliation.
 
----
+Use heartbeat and visibility events together.
 
-## 6. Proposal Lifecycle & Human Approval Workflow
-States: `DRAFT`, `PENDING_APPROVAL`, `APPROVED`, `REJECTED`, `EXECUTING`, `EXECUTED`, `FAILED`, `EXPIRED`.
-- **Integrity Protection:** SHA-256 `integrityHash` over canonical `{ proposalId, proposalType, department, version, proposedActions }`.
-- **Stale Task Detection:** Captures `taskUpdatedAtSnapshot` and `taskAssigneeSnapshot` at proposal creation and revalidates before execution.
-- **Concurrency Safety:** Atomic `findOneAndUpdate` transitions (`PENDING_APPROVAL -> APPROVED`, `APPROVED -> EXECUTING`) prevent duplicate approvals and concurrent duplicate executions.
+Do not interpret a missing heartbeat as confirmed browser closure. Record it as a connection timeout or unknown session state.
 
----
+Use server timestamps for authoritative event ordering.
 
-## 7. Database Schema
-- **`AgentProposal` (`server/models/AgentProposal.js`):** Stores proposal metadata, `proposedActions[]`, `modelPredictions`, `riskLevel`, `status`, `expiresAt`, `version`, and `integrityHash`.
-- **`AgentExecution` (`server/models/AgentExecution.js`):** Stores `executionId`, `proposalId`, `initiatedBy`, `approvedBy`, `department`, `executionStatus`, `actionResults[]`, `failureReason`, and timestamps.
-- **`AuditLog` (`server/models/AuditLog.js`):** Reused for `AGENT_PROPOSAL_CREATED`, `AGENT_PROPOSAL_APPROVED`, `AGENT_PROPOSAL_REJECTED`, `AGENT_PROPOSAL_EXECUTED`, and `AGENT_PROPOSAL_EXECUTION_FAILED`.
+## Mandatory Feature Group 3 — Automated Manager Email Alerts
 
----
+Implement a reliable email notification service.
 
-## 8. API Documentation (`/api/agent/*`)
-| Method | Endpoint | Auth / Role | Purpose |
-| :--- | :--- | :--- | :--- |
-| `POST` | `/api/agent/chat` | Authenticated (Employee self-scoped; Manager/Admin full) | Natural-language agent interaction |
-| `POST` | `/api/agent/analyze/workload` | Manager / Admin | Workload rebalancing analysis & optional proposal |
-| `POST` | `/api/agent/analyze/tasks` | Manager / Admin | Proactive task triage & optional proposal |
-| `POST` | `/api/agent/analyze/department` | Manager / Admin | Combined department intelligence summary |
-| `GET` | `/api/agent/proposals` | Manager / Admin (dept-scoped) | Paginated proposal list |
-| `GET` | `/api/agent/proposals/:id` | Manager / Admin (dept-scoped) | Single proposal details |
-| `POST` | `/api/agent/proposals/:id/approve` | Manager / Admin (dept-scoped) | Explicit human approval |
-| `POST` | `/api/agent/proposals/:id/reject` | Manager / Admin (dept-scoped) | Explicit rejection |
-| `POST` | `/api/agent/proposals/:id/execute` | Manager / Admin (dept-scoped) | Execute approved proposal |
-| `GET` | `/api/agent/executions` | Manager / Admin (dept-scoped) | Paginated execution history |
+Requirements:
+- Configurable inactivity threshold.
+- Department-based Manager routing.
+- Admin escalation configuration.
+- Email templates.
+- Duplicate suppression.
+- Cooldown management.
+- Email retry handling.
+- Delivery and failure status.
+- Notification audit records.
 
----
+Use a configured SMTP/email provider through environment variables.
 
-## 9. RBAC Matrix & Security Architecture
-| Action | Admin | Manager | Employee | Unauthenticated |
-| :--- | :---: | :---: | :---: | :---: |
-| Self Workload Chat | Allow | Allow | Allow (self only) | 401 |
-| Dept Workload / Triage Analysis | Allow (org/dept) | Allow (own dept) | 403 | 401 |
-| Approve / Reject / Execute Proposal | Allow | Allow (own dept) | 403 | 401 |
+Never hardcode SMTP credentials.
 
----
+Do not silently claim an email was delivered if the provider rejected it.
 
-## 10. Setup & Demonstration Workflow
-1. Start MongoDB, FastAPI ML service (`port 8000`), Express backend (`port 5001` on `emp-monitor-test`), and React frontend (`port 3000`).
-2. Sign in as a **Manager** or **Admin** and navigate to **`/workforce-agent`** in the sidebar.
-3. Click **"Propose Workload Rebalance"** or type `"Prepare a workload redistribution plan."` in the chat panel.
-4. Click **"Review & Approve"** on the generated `PENDING_APPROVAL` proposal card, verify the before/after assignment and ML duration, click **"Confirm Approval"**, then click **"Execute Approved Actions"** and inspect the updated **Agent Execution History** and `AuditLog`.
+## Mandatory Feature Group 4 — 50 Demo Employee Accounts
+
+Create exactly 50 realistic demo employee records.
+
+Each record must include:
+- Unique employee ID (`SWMI-EMP-001` through `SWMI-EMP-050`).
+- Full name.
+- Unique demo email.
+- Department.
+- Designation.
+- Reporting Manager.
+- Active/inactive status.
+- Secure authentication credentials.
+
+Distribute employees across Engineering, HR, Finance, Marketing, Sales and Operations.
+
+Generate unique temporary passwords using a cryptographically secure generator.
+
+Hash passwords using the existing bcrypt authentication implementation.
+
+Never store plaintext passwords in MongoDB or expose them through normal employee APIs.
+
+Create a controlled seed script that:
+- Targets only the explicitly configured demo database.
+- Refuses to run against production.
+- Is idempotent.
+- Does not create duplicates.
+- Preserves existing non-demo records.
+
+## Mandatory Feature Group 5 — Dedicated Employee Directory
+
+Create an Admin-only page:
+
+`/admin/demo-employees`
+
+Features:
+- Display all 50 demo employees.
+- Search by employee ID and name.
+- Filter by department.
+- View employee profile.
+- View account status.
+- View reporting Manager.
+- View activity history.
+- Reset credentials securely.
+- Export employee directory without passwords.
+
+Do not expose plaintext passwords in the UI.
+
+Create a secure, one-time temporary credential export for initial demo account distribution, accessible only to an authorized administrator.
+
+## Mandatory Feature Group 6 — Activity Monitoring Dashboard
+
+Create:
+`/admin/activity-monitoring`
+
+And a department-scoped Manager view.
+
+Display:
+- Active sessions.
+- Away sessions.
+- Tab-switch events.
+- Application inactivity.
+- Connection timeouts.
+- Pending email alerts.
+- Delivered and failed emails.
+- Employee activity timelines.
+- Department-level summaries.
+
+Use real database values. No fabricated KPIs or hardcoded counts.
+
+## Mandatory Feature Group 7 — 50 Additional Capabilities
+
+Implement the following capabilities where appropriate:
+
+1. Employee activity dashboard.
+2. Demo employee seeding.
+3. Unique employee IDs.
+4. Employee profile management.
+5. Department mapping.
+6. Manager mapping.
+7. Secure authentication.
+8. Role permissions.
+9. Employee directory.
+10. Employee search.
+11. Tab visibility tracking.
+12. Tab-switch history.
+13. Window blur tracking.
+14. Window focus tracking.
+15. Best-effort minimize detection.
+16. Page lifecycle tracking.
+17. Heartbeat monitoring.
+18. Connection timeout detection.
+19. Return-to-tab detection.
+20. Away-duration calculation.
+21. Activity timeline.
+22. Configurable thresholds.
+23. Duplicate-event prevention.
+24. Session identification.
+25. Multiple-tab reconciliation.
+26. Manager email alerts.
+27. Admin escalation.
+28. Email templates.
+29. Email delivery tracking.
+30. Email retries.
+31. Alert cooldown.
+32. Daily summaries.
+33. Repeated-event alerts.
+34. Critical alert escalation.
+35. Manager preferences.
+36. In-app alerts.
+37. Real-time Socket.IO alerts.
+38. Alert acknowledgement.
+39. Alert resolution.
+40. Alert history.
+41. Daily reports.
+42. Weekly reports.
+43. Department analytics.
+44. Employee analytics.
+45. CSV export.
+46. Department data isolation.
+47. Credential protection.
+48. Audit logging.
+49. Monitoring transparency and retention.
+50. Monitoring configuration.
+
+Do not implement duplicate functionality if it already exists. Integrate with the existing modules.
+
+## Mandatory Security Requirements
+
+- Preserve JWT authentication.
+- Preserve existing refresh-token rotation.
+- Enforce Admin, Manager and Employee permissions.
+- Managers must only see their own department.
+- Employees must only access their own activity records.
+- Prevent IDOR and mass assignment.
+- Validate all event payloads.
+- Reject NoSQL operators.
+- Rate-limit activity event ingestion.
+- Prevent replay and duplicate event abuse.
+- Protect email endpoints.
+- Never expose passwords or secrets.
+- Add audit records for sensitive administrative actions.
+
+## Database Models
+
+Inspect existing schemas before creating models.
+
+Create or extend appropriate models for:
+- EmployeeActivityEvent
+- EmployeeActivitySession
+- ManagerActivityAlert
+- EmailDeliveryLog
+- MonitoringConfiguration
+
+Add suitable indexes and TTL policies where appropriate.
+
+Use existing AuditLog and notification infrastructure wherever possible.
+
+## Frontend Requirements
+
+Create a professional enterprise interface consistent with the existing SWMI design system.
+
+Pages:
+1. `/admin/demo-employees`
+2. `/admin/activity-monitoring`
+3. `/manager/activity-monitoring`
+4. Employee self-activity page.
+
+Use responsive tables, filters, activity timelines, charts and notification status indicators.
+
+## Testing Requirements
+
+Create isolated automated tests covering:
+
+1. Tab switching.
+2. Visibility changes.
+3. Focus and blur.
+4. Heartbeat.
+5. Missing heartbeat.
+6. Browser exit best-effort handling.
+7. Return detection.
+8. Away-duration calculations.
+9. Manager email routing.
+10. Admin escalation.
+11. Email retry.
+12. Duplicate suppression.
+13. RBAC.
+14. Department isolation.
+15. Employee self-only access.
+16. Credential security.
+17. Demo seed idempotency.
+18. Exactly 50 demo accounts.
+19. Audit logging.
+20. Existing Phase 1–11 regression compatibility.
+
+Do not double-count assertions.
+
+Do not modify production data during tests.
+
+## Final Acceptance Criteria
+
+- All three mandatory monitoring capabilities implemented and independently verified.
+- Actual manager email delivery verified using a test email provider.
+- Exactly 50 demo accounts created in the isolated database.
+- Dedicated employee directory working.
+- Activity monitoring dashboard working.
+- All RBAC boundaries verified.
+- No plaintext passwords stored.
+- No production database mutations.
+- Existing tests preserved.
+- Frontend and backend builds pass.
+- No critical security vulnerabilities.
+- Git working tree clean after commit.
+
+## Final Report
+
+Provide:
+1. Repository and branch information.
+2. Commit hash.
+3. All implemented features.
+4. All 50 employee IDs and demo names.
+5. Secure credential-distribution instructions.
+6. Database schema changes.
+7. API documentation.
+8. Email configuration instructions.
+9. Test results and unique assertion count.
+10. Screenshots of implemented pages.
+11. Known limitations.
+12. Independent verification results.
+
+Never report PASS for an unexecuted test. Clearly distinguish implemented, tested, simulated and unverified functionality.

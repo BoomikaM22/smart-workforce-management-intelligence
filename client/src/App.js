@@ -1,7 +1,8 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import './styles/main.css';
 import './styles/design-system.css';
+import { startBrowserActivityTracker } from './services/activityTracker';
 
 import Sidebar          from './components/Sidebar';
 import Navbar           from './components/Navbar';
@@ -10,6 +11,9 @@ import Dashboard        from './pages/Dashboard';
 import ManagerDashboard from './pages/ManagerDashboard';
 import AIAssistant      from './pages/AIAssistant';
 import WorkforceAgent   from './pages/WorkforceAgent';
+import DemoEmployees    from './pages/DemoEmployees';
+import ActivityMonitoringDashboard from './pages/ActivityMonitoringDashboard';
+import EmployeeSelfActivity from './pages/EmployeeSelfActivity';
 import AddEmployee      from './pages/AddEmployee';
 import EmployeeList     from './pages/EmployeeList';
 import ActivityMonitor  from './pages/ActivityMonitor';
@@ -34,6 +38,11 @@ const getUser = () => {
 // Protected layout wrapper
 const AppLayout = () => {
   const location = useLocation();
+  useEffect(() => {
+    if (!isAuth()) return undefined;
+    return startBrowserActivityTracker();
+  }, []);
+
   if (!isAuth()) return <Navigate to="/login" replace />;
 
   const user = getUser();
@@ -65,6 +74,10 @@ const AppLayout = () => {
             <Route path="/analytics"        element={<Analytics />} />
             <Route path="/ai-assistant"     element={<AIAssistant />} />
             <Route path="/workforce-agent"  element={<WorkforceAgent />} />
+            <Route path="/admin/demo-employees" element={<DemoEmployees />} />
+            <Route path="/admin/activity-monitoring" element={<ActivityMonitoringDashboard />} />
+            <Route path="/manager/activity-monitoring" element={<ActivityMonitoringDashboard />} />
+            <Route path="/my-activity"      element={<EmployeeSelfActivity />} />
             <Route path="/profile"          element={<Profile />} />
             <Route path="/add-employee"     element={<AddEmployee />} />
             <Route path="*"                 element={<Navigate to={isManager ? "/manager/dashboard" : "/dashboard"} replace />} />

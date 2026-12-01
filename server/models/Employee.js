@@ -31,6 +31,11 @@ const EmployeeSchema = new mongoose.Schema({
 
   // External / Dataset tracking
   externalId:          { type: String, sparse: true, index: true },
+  employeeIdCode:      { type: String, unique: true, sparse: true, index: true },
+  designation:         { type: String, trim: true },
+  reportingManager:    { type: mongoose.Schema.Types.ObjectId, ref: 'Employee', default: null },
+  reportingManagerName:{ type: String, trim: true },
+  isDemoAccount:       { type: Boolean, default: false, index: true },
   teamId:              { type: String },
   sourceDataset:       { type: String },
   isSyntheticProfile:  { type: Boolean, default: false },
