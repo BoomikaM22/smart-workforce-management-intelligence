@@ -58,12 +58,12 @@ const Login = () => {
         {/* Form */}
         <form onSubmit={handleSubmit}>
           <div className="form-group">
-            <label className="form-label">Email Address</label>
+            <label className="form-label">Email Address or Employee ID</label>
             <input
               className="form-input"
-              type="email"
+              type="text"
               name="email"
-              placeholder="admin@company.com"
+              placeholder="admin@company.com or SWMI-ORIG-001"
               value={form.email}
               onChange={handleChange}
               required

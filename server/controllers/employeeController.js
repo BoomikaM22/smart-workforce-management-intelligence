@@ -45,19 +45,40 @@ const signToken = (id) =>
 // ── Auth ──────────────────────────────────────────────────────────────────────
 exports.login = async (req, res) => {
   try {
-    const { email, password } = req.body;
-    if (!email || !password || typeof email !== 'string' || typeof password !== 'string')
-      return res.status(400).json({ message: 'Email and password are required and must be valid strings.' });
+    const rawIdentifier = req.body.identifier || req.body.employeeId || req.body.email;
+    const { password } = req.body;
+    if (!rawIdentifier || !password || typeof rawIdentifier !== 'string' || typeof password !== 'string')
+      return res.status(400).json({ message: 'Email or Employee ID and password are required and must be valid strings.' });
 
-    const emp = await Employee.findOne({ email: email.trim().toLowerCase() });
+    const normalized = rawIdentifier.trim();
+    const isEmailInput = normalized.includes('@');
+    let emp = null;
+
+    if (isEmailInput) {
+      emp = await Employee.findOne({ email: normalized.toLowerCase() });
+    } else {
+      // Case-insensitive exact match on employeeIdCode or externalId; prevent ambiguity
+      const escaped = normalized.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const matches = await Employee.find({
+        $or: [
+          { employeeIdCode: new RegExp(`^${escaped}$`, 'i') },
+          { externalId: new RegExp(`^${escaped}$`, 'i') }
+        ]
+      }).limit(2);
+      if (matches.length > 1) {
+        return res.status(409).json({ message: 'Ambiguous Employee ID. Please sign in with your unique email address.' });
+      }
+      emp = matches[0] || null;
+    }
+
     if (!emp || !(await emp.matchPassword(password))) {
       await logAuditEvent(req, {
         action: 'AUTH_LOGIN_FAILED',
         targetModel: 'Employee',
-        description: `Failed login attempt for ${email}`,
+        description: `Failed login attempt for ${normalized}`,
         status: 'warning'
       });
-      return res.status(401).json({ message: 'Invalid email or password.' });
+      return res.status(401).json({ message: 'Invalid credentials.' });
     }
 
     // Account status and disabled-user enforcement (Phase 7 Security)
