@@ -107,7 +107,7 @@ From your local terminal, run the dedicated demo seeder with explicit confirmati
 ```bash
 CONFIRM_DEMO_SEED=true \
 DEMO_ADMIN_PASSWORD="YourStrongDemoAdminPassword!" \
-DEMO_MONGO_URI="mongodb+srv://empmonitor_demo_user:YOUR_PASSWORD@cluster0.xxxxx.mongodb.net/emp-monitor-demo?retryWrites=true&w=majority" \
+DEMO_MONGO_URI="mongodb+srv://<username>:<password>@<cluster-host>.mongodb.net/emp-monitor-demo?retryWrites=true&w=majority" \
 node scripts/seed_demo_database.js
 ```
 *Note: If `DEMO_ADMIN_PASSWORD` is omitted, the seeder automatically generates a cryptographically random 16-character password and outputs it to your terminal once.*
@@ -154,7 +154,7 @@ If you prefer configuring services individually through the Render Web UI:
 4. Expand **Environment Variables** and add:
    - `NODE_ENV`: `production`
    - `PORT`: `10000`
-   - `MONGO_URI`: `mongodb+srv://empmonitor_demo_user:PASSWORD@cluster0.xxxxx.mongodb.net/emp-monitor-demo?retryWrites=true&w=majority`
+   - `MONGO_URI`: `mongodb+srv://<username>:<password>@<cluster-host>.mongodb.net/emp-monitor-demo?retryWrites=true&w=majority`
    - `JWT_SECRET`: Click "Generate" (or enter a random 32+ character string).
    - `CLIENT_URL`: `https://empmonitor-web.onrender.com` (leave as placeholder until static site is named).
    - `MONGO_MAX_POOL_SIZE`: `10`
