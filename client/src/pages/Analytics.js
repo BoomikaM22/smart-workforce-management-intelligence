@@ -6,8 +6,6 @@ import {
   Area,
   BarChart,
   Bar,
-  LineChart,
-  Line,
   XAxis,
   YAxis,
   CartesianGrid,
@@ -26,17 +24,13 @@ import {
 import MLIntelligenceSection from '../components/MLIntelligenceSection';
 import { getCurrentUser, isManagerUser } from '../utils/authRole';
 import {
-  IconBarChart,
-  IconUsers,
   IconClock,
   IconCalendar,
   IconBriefcase,
   IconTrendingUp,
   IconDownload,
   IconPrinter,
-  IconShieldCheck,
-  IconAlertCircle,
-  IconFilter
+  IconShieldCheck
 } from '../components/AttendanceIcons';
 
 const COLORS = {

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { getActivities } from '../services/api';
 
 const ActivityFeed = ({ maxItems = 20, origin = 'all' }) => {
@@ -6,7 +6,7 @@ const ActivityFeed = ({ maxItems = 20, origin = 'all' }) => {
   const [loading, setLoading] = useState(true);
   const scrollRef             = useRef(null);
 
-  const fetchFeed = async () => {
+  const fetchFeed = useCallback(async () => {
     try {
       const params = { limit: maxItems };
       if (origin !== 'all') params.origin = origin;
@@ -18,13 +18,13 @@ const ActivityFeed = ({ maxItems = 20, origin = 'all' }) => {
     } finally {
       setLoading(false);
     }
-  };
+  }, [maxItems, origin]);
 
   useEffect(() => {
     fetchFeed();
     const interval = setInterval(fetchFeed, 30000); // 30s auto-refresh for real new telemetry
     return () => clearInterval(interval);
-  }, [maxItems, origin]);
+  }, [fetchFeed]);
 
   return (
     <div>

@@ -5,8 +5,6 @@ import {
   Area,
   BarChart,
   Bar,
-  PieChart,
-  Pie,
   Cell,
   XAxis,
   YAxis,
@@ -76,12 +74,12 @@ const WebsiteActivity = () => {
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const [loading, setLoading] = useState(true);
-  const [search, setSearch] = useState('');
+  const [search] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('all');
 
   // Policies State
   const [policies, setPolicies] = useState([]);
-  const [policySearch, setPolicySearch] = useState('');
+  const [policySearch] = useState('');
   const [newPolicyDomain, setNewPolicyDomain] = useState('');
   const [newPolicyCategory, setNewPolicyCategory] = useState('NON_PRODUCTIVE');
   const [newPolicyThreshold, setNewPolicyThreshold] = useState(300);

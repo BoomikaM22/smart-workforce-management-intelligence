@@ -9,7 +9,7 @@ const ActivityMonitor = () => {
   const [totalPages, setTotalPages]     = useState(1);
   const [loading, setLoading]           = useState(true);
   const [originFilter, setOriginFilter] = useState('all'); // 'all', 'historical', 'live'
-  const [search, setSearch]             = useState('');
+  const [search]                        = useState('');
 
   const fetchActivities = useCallback(async () => {
     setLoading(true);

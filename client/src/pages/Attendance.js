@@ -17,13 +17,9 @@ import {
 import {
   IconClock,
   IconCoffee,
-  IconCheckCircle,
-  IconAlertCircle,
   IconCalendar,
-  IconHistory,
   IconFileEdit,
   IconShieldCheck,
-  IconUserCheck,
   IconChevronLeft,
   IconChevronRight,
   IconLogIn,

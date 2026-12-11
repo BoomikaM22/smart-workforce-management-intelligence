@@ -147,7 +147,6 @@ const Dashboard = () => {
   const taskStatusData   = stats?.taskStatusDistribution || [];
   const recentActivities = stats?.recentActivity || [];
   const topPerformers    = stats?.topPerformers || [];
-  const needsImprovement = stats?.needsImprovement || [];
 
   return (
     <div>

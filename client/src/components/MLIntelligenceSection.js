@@ -26,8 +26,8 @@ const MLIntelligenceSection = ({ department = 'Engineering' }) => {
     async function loadData() {
       try {
         const [wRes, mRes] = await Promise.all([
-          getDepartmentWorkloadML().catch(e => ({ data: null })),
-          getMLModelMetrics().catch(e => ({ data: null }))
+          getDepartmentWorkloadML().catch(() => ({ data: null })),
+          getMLModelMetrics().catch(() => ({ data: null }))
         ]);
         if (isMounted) {
           if (wRes?.data?.success) setWorkloadData(wRes.data);
