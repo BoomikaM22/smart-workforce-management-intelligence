@@ -90,3 +90,51 @@ __pycache__/
 *.py[cod]
 *$py.class
 .pytest_cache/
+
+# Academic dissertation documents and local diagram builders
+*.docx
+*.doc
+dissertation_builder/
+
+# macOS
+.DS_Store
+.AppleDouble
+
+# Dependencies and generated files
+node_modules
+**/node_modules
+venv/
+**/venv/
+__pycache__/
+*.pyc
+coverage/
+.nyc_output/
+build/
+dist/
+
+# Environment and credentials
+.env
+.env.*
+!.env.example
+!.env.production.example
+credentials/
+server/private_uploads/
+
+# Database and backup files
+*.db
+*.sqlite
+*.sqlite3
+*.gz
+*.pem
+*.key
+*.p12
+*.crt
+
+# Temporary files
+*.log
+*.tmp
+* 2
+
+# Academic documents
+*.docx
+dissertation_builder/
