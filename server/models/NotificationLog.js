@@ -44,7 +44,15 @@ const NotificationLogSchema = new mongoose.Schema({
       'daily_summary',
       'leave_application',
       'leave_status_update',
-      'leave_cancellation'
+      'leave_cancellation',
+      'permission_request',
+      'permission_status_update',
+      'task_assigned',
+      'task_submitted',
+      'task_review',
+      'overdue_task_alert',
+      'document_access_request',
+      'document_access_update'
     ],
     default: 'threshold_warning',
     required: true

@@ -67,4 +67,32 @@ AuditLogSchema.index({ actor: 1, timestamp: -1 });
 AuditLogSchema.index({ department: 1, timestamp: -1 });
 AuditLogSchema.index({ targetModel: 1, targetId: 1 });
 
+// P3-04: Enforce strict append-only immutability on AuditLog records
+const rejectAuditMutation = function (next) {
+  const err = new Error('Security Policy Violation: AuditLog records are immutable and cannot be modified or deleted.');
+  err.statusCode = 403;
+  next(err);
+};
+
+[
+  'updateOne',
+  'updateMany',
+  'deleteOne',
+  'deleteMany',
+  'findOneAndUpdate',
+  'findOneAndDelete',
+  'findOneAndReplace',
+  'replaceOne'
+].forEach((hook) => {
+  AuditLogSchema.pre(hook, { document: false, query: true }, rejectAuditMutation);
+});
+
+AuditLogSchema.pre('deleteOne', { document: true, query: false }, rejectAuditMutation);
+AuditLogSchema.pre('save', function (next) {
+  if (!this.isNew) {
+    return rejectAuditMutation(next);
+  }
+  next();
+});
+
 module.exports = mongoose.model('AuditLog', AuditLogSchema);

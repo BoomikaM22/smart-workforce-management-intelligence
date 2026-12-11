@@ -97,6 +97,8 @@ API.interceptors.response.use(
 export const loginAdmin            = (data) => API.post('/auth/login', data);
 export const registerAdmin         = (data) => API.post('/auth/register', data);
 export const changePassword        = (data) => API.post('/auth/change-password', data);
+export const forgotPasswordRequest = (data) => API.post('/auth/forgot-password', data);
+export const resetPasswordRequest  = (data) => API.post('/auth/reset-password', data);
 export const setMonitoringConsent  = (data) => API.post('/auth/consent', data);
 
 // ── Employees ────────────────────────────────────────────
@@ -106,6 +108,7 @@ export const addEmployee      = (data) => API.post('/employees', data);
 export const updateEmployee   = (id, data) => API.put(`/employees/${id}`, data);
 export const deleteEmployee   = (id)   => API.delete(`/employees/${id}`);
 export const getProductivity  = (id)   => API.get(`/employees/${id}/productivity`);
+export const getMyEmployeeDashboard = () => API.get('/employees/me/dashboard');
 export const getProductivityMethodology = () => API.get('/employees/productivity/methodology');
 
 // ── Tasks & Projects ──────────────────────────────────────
@@ -140,6 +143,9 @@ export const requestInfoLeave      = (id, data) => API.patch(`/leaves/${id}/requ
 export const cancelLeave           = (id, data) => API.post(`/leaves/${id}/cancel`, data);
 export const getTeamLeaveCalendar  = (params) => API.get('/leaves/team-calendar', { params });
 export const deleteLeave           = (id) => API.delete(`/leaves/${id}`);
+export const submitPermissionRequest = (data) => API.post('/leaves/permissions', data);
+export const getPermissionRequests   = (params) => API.get('/leaves/permissions', { params });
+export const reviewPermissionRequest = (id, data) => API.patch(`/leaves/permissions/${id}/review`, data);
 
 // ── Work Declarations & Telemetry ────────────────────────
 export const getActivities    = (params) => API.get('/activities', { params });
@@ -161,6 +167,7 @@ export const updateWebsitePolicy       = (id, data) => API.patch(`/website-polic
 
 // ── Notifications & Email Delivery ───────────────────────
 export const getNotifications          = (params) => API.get('/notifications', { params });
+export const getNotificationUnreadCount = () => API.get('/notifications/unread-count');
 export const getEmailDeliveryStatus    = () => API.get('/notifications/email-status');
 export const markNotificationRead      = (id) => API.put(`/notifications/${id}/read`);
 export const markAllNotificationsRead  = () => API.put('/notifications/read-all');
@@ -197,8 +204,13 @@ export const getPrintableReportPayload = (params) => API.get('/analytics/export/
 // ── SWMI Phase 1 Dedicated Manager Workspace ──────────────
 export const getManagerOverview        = (params) => API.get('/manager/overview', { params });
 export const getManagerTeam            = (params) => API.get('/manager/team', { params });
+export const getManagerEmployeeProfile = (id) => API.get(`/manager/employees/${id}/profile`);
+export const getManagerAttendance      = (params) => API.get('/manager/attendance', { params });
 export const getManagerPendingLeaves   = () => API.get('/manager/leaves/pending');
 export const getManagerTasks           = (params) => API.get('/manager/tasks', { params });
+export const getManagerProjects        = (params) => API.get('/manager/projects', { params });
+export const getManagerReports         = (params) => API.get('/manager/reports', { params });
+export const getTeamAttendance         = (params) => API.get('/attendance/team', { params });
 
 // ── SWMI Phase 2 Machine Learning Intelligence ────────────
 export const predictTaskDuration       = (data) => API.post('/ml/predict-duration', data);
@@ -244,5 +256,32 @@ export const getDemoEmployeeActivity     = (id) => API.get(`/monitoring/demo-emp
 export const resetDemoEmployeeCreds      = (id) => API.post(`/monitoring/demo-employees/${id}/reset-credentials`);
 export const exportDemoCredentialsOnce   = () => API.post('/monitoring/demo-employees/export-credentials');
 export const exportDemoDirectoryCSV      = () => API.get('/monitoring/demo-employees/export/csv', { responseType: 'blob' });
+
+// ── SWMI Onboarding, Projects, Task Review & Documents ────
+export const inviteOnboardingEmployee    = (data) => API.post('/onboarding/invite', data);
+export const activateOnboardingAccount   = (data) => API.post('/onboarding/activate', data);
+export const changeMyPassword            = (data) => API.post('/onboarding/change-password', data);
+export const listProjects                = (params) => API.get('/projects', { params });
+export const createProject               = (data) => API.post('/projects', data);
+export const getProjectTasks             = (id) => API.get(`/projects/${id}/tasks`);
+export const submitTaskWork              = (id, data) => API.post(`/tasks/${id}/submit`, data);
+export const reviewTaskSubmission        = (id, data) => API.post(`/tasks/${id}/review`, data);
+export const listWorkDocuments           = () => API.get('/documents');
+export const createWorkDocument          = (data) => API.post('/documents', data);
+export const uploadDocumentVersion       = (id, data) => API.post(`/documents/${id}/versions`, data);
+export const requestDocumentAccess       = (id, data) => API.post(`/documents/${id}/request-access`, data);
+export const listDocumentAccessRequests  = () => API.get('/documents/requests');
+export const approveDocumentRequest      = (reqId, data) => API.post(`/documents/requests/${reqId}/approve`, data);
+export const rejectDocumentRequest       = (reqId, data) => API.post(`/documents/requests/${reqId}/reject`, data);
+export const revokeDocumentRequest       = (reqId, data) => API.post(`/documents/requests/${reqId}/revoke`, data);
+export const downloadWorkDocument        = (docId) => API.get(`/documents/${docId}/download`, { responseType: 'blob' });
+export const listOnboardingEmployees     = (params) => API.get('/onboarding/employees', { params });
+export const updateOnboardingEmail       = (id, email) => API.put(`/onboarding/employees/${id}/email`, { email });
+export const toggleOnboardingStatus      = (id, status) => API.patch(`/onboarding/employees/${id}/status`, { status });
+
+// ── Workday Intelligence Timeline ──────────────────────────
+export const getMyWorkdayTimeline        = (params) => API.get('/workday-timeline/me', { params });
+export const getDepartmentWorkdayTimeline = (params) => API.get('/workday-timeline/department', { params });
+export const getEmployeeWorkdayTimeline  = (employeeId, params) => API.get(`/workday-timeline/employee/${employeeId}`, { params });
 
 export default API;

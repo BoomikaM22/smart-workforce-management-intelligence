@@ -22,7 +22,7 @@ const Attendance = require('./models/Attendance');
 const Leave = require('./models/Leave');
 
 const API_BASE = 'http://localhost:5001/api';
-const JWT_SECRET = process.env.JWT_SECRET || 'empmonitorsecret';
+const { JWT_SECRET } = require('./config/jwtConfig');
 
 const results = {
   passed: [],

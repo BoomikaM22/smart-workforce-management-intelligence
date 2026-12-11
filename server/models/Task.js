@@ -23,7 +23,7 @@ const TaskSchema = new mongoose.Schema({
 
   status: {
     type: String,
-    enum: ['pending', 'in-progress', 'completed', 'overdue'],
+    enum: ['pending', 'in-progress', 'submitted', 'accepted', 'on-hold', 'reopened', 'completed', 'overdue'],
     default: 'pending',
   },
 
@@ -51,6 +51,16 @@ const TaskSchema = new mongoose.Schema({
     score:          { type: Number },
     reason:         { type: String },
     timestamp:      { type: Date, default: Date.now },
+  }],
+  workSubmissions: [{
+    submittedBy:   { type: mongoose.Schema.Types.ObjectId, ref: 'Employee' },
+    summary:       { type: String, required: true, trim: true },
+    artifactUrl:   { type: String, trim: true },
+    submittedAt:   { type: Date, default: Date.now },
+    reviewStatus:  { type: String, enum: ['pending_review', 'accepted', 'reopened'], default: 'pending_review' },
+    reviewedBy:    { type: mongoose.Schema.Types.ObjectId, ref: 'Employee', default: null },
+    reviewNotes:   { type: String, default: '' },
+    reviewedAt:    { type: Date, default: null }
   }],
 }, { timestamps: true });
 

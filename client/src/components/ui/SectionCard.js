@@ -1,7 +1,7 @@
 import React from 'react';
 
-const SectionCard = ({ title, subtitle, action, children, style = {} }) => (
-  <section className="ds-card" style={style}>
+const SectionCard = ({ title, subtitle, action, children, style = {}, className = '' }) => (
+  <section className={`ds-card ds-stagger-item ${className}`.trim()} style={style}>
     {(title || action) && (
       <div style={{
         display: 'flex',

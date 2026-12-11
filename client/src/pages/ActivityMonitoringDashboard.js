@@ -19,6 +19,11 @@ const ActivityMonitoringDashboard = () => {
   const [errorMsg, setErrorMsg] = useState('');
   const [statusMsg, setStatusMsg] = useState('');
   const [thresholdInput, setThresholdInput] = useState(300);
+  const [searchTerm, setSearchTerm] = useState('');
+  const [empFilter, setEmpFilter] = useState('all');
+  const [eventTypeFilter, setEventTypeFilter] = useState('all');
+  const [dateFilter, setDateFilter] = useState('');
+  const [selectedEvent, setSelectedEvent] = useState(null);
 
   const loadDashboard = useCallback(async () => {
     try {
@@ -216,6 +221,98 @@ const ActivityMonitoringDashboard = () => {
         </table>
       </div>
 
+      <div className="card" style={{ padding: '16px', marginBottom: '16px', overflowX: 'auto' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 12 }}>
+          <h3 style={{ margin: 0 }}>Recorded Activity Events ({(data?.recentEvents || []).length})</h3>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <input
+              type="text"
+              className="form-input"
+              placeholder="Search employee or event..."
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              style={{ width: 190, padding: '6px 10px', fontSize: 12 }}
+            />
+            <select
+              className="form-input"
+              value={empFilter}
+              onChange={(e) => setEmpFilter(e.target.value)}
+              style={{ width: 'auto', padding: '6px 10px', fontSize: 12 }}
+            >
+              <option value="all">All Employees</option>
+              {Array.from(new Map((data?.recentEvents || []).map(ev => [ev.employee?._id || ev.employee, ev.employee?.name || ev.employeeIdCode || 'Staff'])).entries()).map(([id, name]) => (
+                <option key={id} value={String(id)}>{name}</option>
+              ))}
+            </select>
+            <select
+              className="form-input"
+              value={eventTypeFilter}
+              onChange={(e) => setEventTypeFilter(e.target.value)}
+              style={{ width: 'auto', padding: '6px 10px', fontSize: 12 }}
+            >
+              <option value="all">All Event Types</option>
+              <option value="heartbeat">Heartbeat</option>
+              <option value="visibility_hidden">Tab Switch Away</option>
+              <option value="visibility_visible">Tab Return</option>
+              <option value="window_blur">Window Unfocused</option>
+              <option value="window_focus">Window Focused</option>
+              <option value="session_timeout">Inactivity / Timeout</option>
+              <option value="page_exit">Page Exit</option>
+            </select>
+            <input
+              type="date"
+              className="form-input"
+              value={dateFilter}
+              onChange={(e) => setDateFilter(e.target.value)}
+              style={{ width: 'auto', padding: '6px 10px', fontSize: 12 }}
+            />
+          </div>
+        </div>
+        <table className="table" style={{ width: '100%', fontSize: '13px' }}>
+          <thead>
+            <tr>
+              <th>Timestamp</th>
+              <th>Employee</th>
+              <th>Event Type</th>
+              <th>Visibility</th>
+              <th>Away (s)</th>
+              <th>Detail</th>
+            </tr>
+          </thead>
+          <tbody>
+            {(data?.recentEvents || [])
+              .filter(ev => {
+                if (empFilter !== 'all' && String(ev.employee?._id || ev.employee) !== empFilter) return false;
+                if (eventTypeFilter !== 'all' && ev.eventType !== eventTypeFilter) return false;
+                if (dateFilter && (!ev.serverTimestamp || !new Date(ev.serverTimestamp).toISOString().startsWith(dateFilter))) return false;
+                if (searchTerm.trim()) {
+                  const q = searchTerm.trim().toLowerCase();
+                  return (
+                    String(ev.employee?.name || '').toLowerCase().includes(q) ||
+                    String(ev.eventType || '').toLowerCase().includes(q) ||
+                    String(ev.sessionId || '').toLowerCase().includes(q)
+                  );
+                }
+                return true;
+              })
+              .map(ev => (
+                <tr key={ev.eventId || ev._id}>
+                  <td>{ev.serverTimestamp ? new Date(ev.serverTimestamp).toLocaleString() : '—'}</td>
+                  <td><strong>{ev.employee?.name || ev.employeeIdCode || 'Employee'}</strong></td>
+                  <td><code>{ev.eventType}</code></td>
+                  <td>{ev.visibilityState}</td>
+                  <td>{ev.awayDurationSeconds || 0}s</td>
+                  <td>
+                    <button type="button" className="btn btn-secondary" style={{ fontSize: 11, padding: '3px 8px' }} onClick={() => setSelectedEvent(ev)}>
+                      Inspect
+                    </button>
+                  </td>
+                </tr>
+              ))}
+          </tbody>
+        </table>
+      </div>
+
       <div className="card" style={{ padding: '16px', overflowX: 'auto' }}>
         <h3 style={{ marginTop: 0 }}>Email Delivery Audit Log ({(data?.recentEmailLogs || []).length})</h3>
         <table className="table" style={{ width: '100%', fontSize: '13px' }}>
@@ -243,6 +340,33 @@ const ActivityMonitoringDashboard = () => {
           </tbody>
         </table>
       </div>
+      {selectedEvent && (
+        <div className="modal-overlay" onClick={() => setSelectedEvent(null)}>
+          <div className="modal-content" style={{ maxWidth: 520 }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <div className="modal-title">Event Telemetry Detail</div>
+              <button className="modal-close" onClick={() => setSelectedEvent(null)}>✕</button>
+            </div>
+            <div className="modal-body" style={{ fontSize: 13 }}>
+              <div><strong>Event ID:</strong> <code>{selectedEvent.eventId}</code></div>
+              <div><strong>Employee:</strong> {selectedEvent.employee?.name || selectedEvent.employeeIdCode}</div>
+              <div><strong>Department:</strong> {selectedEvent.department}</div>
+              <div><strong>Event Type:</strong> <code>{selectedEvent.eventType}</code></div>
+              <div><strong>Visibility / Focus:</strong> {selectedEvent.visibilityState} / {selectedEvent.windowFocused ? 'Focused' : 'Blurred'}</div>
+              <div><strong>Server Timestamp:</strong> {new Date(selectedEvent.serverTimestamp).toLocaleString()}</div>
+              <div><strong>Session ID:</strong> <code>{selectedEvent.sessionId}</code></div>
+              {selectedEvent.metadata && (
+                <pre style={{ marginTop: 10, padding: 10, background: '#f8fafc', borderRadius: 6, fontSize: 11, overflowX: 'auto' }}>
+                  {JSON.stringify(selectedEvent.metadata, null, 2)}
+                </pre>
+              )}
+            </div>
+            <div className="modal-footer">
+              <button type="button" className="btn btn-secondary" onClick={() => setSelectedEvent(null)}>Close</button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -24,6 +24,10 @@ const mlRoutes         = require('./routes/mlRoutes');
 const aiRoutes         = require('./routes/aiRoutes');
 const agentRoutes      = require('./routes/agentRoutes');
 const monitoringRoutes = require('./routes/monitoringRoutes');
+const onboardingRoutes = require('./routes/onboardingRoutes');
+const projectRoutes    = require('./routes/projectRoutes');
+const documentRoutes   = require('./routes/documentRoutes');
+const workdayTimelineRoutes = require('./routes/workdayTimelineRoutes');
 
 const Employee  = require('./models/Employee');
 const { verifyToken } = require('./config/jwtConfig');
@@ -31,6 +35,7 @@ const redisStore = require('./services/redisStore');
 
 // ── App Setup & CORS Resolver ─────────────────────────────────────────────────
 const app    = express();
+app.set('trust proxy', 1);
 const server = http.createServer(app);
 
 const getAllowedOrigins = () => {
@@ -197,6 +202,10 @@ app.use('/api/ml',        mlRoutes);
 app.use('/api/ai',        rateLimiter(60000, 40), aiRoutes);
 app.use('/api/agent',     rateLimiter(60000, 40), agentRoutes);
 app.use('/api/monitoring',rateLimiter(60000, 120), monitoringRoutes);
+app.use('/api/onboarding',rateLimiter(60000, 30), onboardingRoutes);
+app.use('/api/projects',  projectRoutes);
+app.use('/api/documents', documentRoutes);
+app.use('/api/workday-timeline', rateLimiter(60000, 120), workdayTimelineRoutes);
 
 // ── Health & Operational Telemetry Check (Phase 9 Hardening) ────────────────
 app.get('/api/health', (req, res) => {
@@ -237,16 +246,19 @@ app.get('/api/health', (req, res) => {
 // ── Socket.io — Real-time Authenticated Events (Phase 3 Security) ─────────────
 io.use(async (socket, next) => {
   try {
+    if (socket.handshake.query?.token) {
+      return next(new Error('Authentication error: Query-string tokens are not permitted'));
+    }
+
     const rawToken = socket.handshake.auth?.token ||
-      socket.handshake.headers?.authorization?.replace(/^Bearer\s+/i, '') ||
-      socket.handshake.query?.token;
+      socket.handshake.headers?.authorization?.replace(/^Bearer\s+/i, '');
 
     if (!rawToken) {
       return next(new Error('Authentication error: Missing token'));
     }
 
     const decoded = verifyToken(rawToken);
-    const emp = await Employee.findById(decoded.id).select('-password');
+    const emp = await Employee.findById(decoded.id).select('-password -refreshTokens -activationTokenHash -passwordResetTokenHash');
     if (!emp || emp.status === 'disabled' || emp.status === 'terminated') {
       return next(new Error('Authentication error: Invalid or inactive user'));
     }
@@ -276,48 +288,84 @@ io.on('connection', (socket) => {
     socket.join('admin_room');
   }
 
-  // Client Room Subscription Guard: prevent ordinary users from subscribing to arbitrary rooms
+  // Client Room Subscription Guard: strict allowlist + RBAC
   socket.on('join_room', (roomName, callback) => {
-    if (roomName === 'admin_room' && !isAdm) {
+    if (typeof roomName !== 'string' || !roomName.trim()) {
+      const err = { message: 'Unauthorized: invalid room name.' };
+      if (typeof callback === 'function') callback({ error: err.message });
+      return socket.emit('error', err);
+    }
+    const cleanRoom = roomName.trim();
+    const isAllowedPrefix = cleanRoom === 'admin_room' || cleanRoom.startsWith('dept_') || cleanRoom.startsWith('user_');
+    if (!isAllowedPrefix) {
+      const err = { message: `Unauthorized: room (${cleanRoom}) is not in the permitted room allowlist.` };
+      if (typeof callback === 'function') callback({ error: err.message });
+      return socket.emit('error', err);
+    }
+    if (cleanRoom === 'admin_room' && !isAdm) {
       const err = { message: 'Unauthorized: admin_room requires administrator privileges.' };
       if (typeof callback === 'function') callback({ error: err.message });
       return socket.emit('error', err);
     }
-    if (roomName.startsWith('dept_') && roomName !== `dept_${user.department}` && !isAdm) {
-      const err = { message: `Unauthorized: cannot join external department room (${roomName}).` };
+    if (cleanRoom.startsWith('dept_') && cleanRoom !== `dept_${user.department}` && !isAdm) {
+      const err = { message: `Unauthorized: cannot join external department room (${cleanRoom}).` };
       if (typeof callback === 'function') callback({ error: err.message });
       return socket.emit('error', err);
     }
-    if (roomName.startsWith('user_') && roomName !== `user_${user._id}` && !isAdm) {
-      const err = { message: `Unauthorized: cannot join another user's private room (${roomName}).` };
+    if (cleanRoom.startsWith('user_') && cleanRoom !== `user_${user._id}` && !isAdm) {
+      const err = { message: `Unauthorized: cannot join another user's private room (${cleanRoom}).` };
       if (typeof callback === 'function') callback({ error: err.message });
       return socket.emit('error', err);
     }
-    socket.join(roomName);
-    if (typeof callback === 'function') callback({ success: true, room: roomName });
+    socket.join(cleanRoom);
+    if (typeof callback === 'function') callback({ success: true, room: cleanRoom });
   });
 
-  // Employee status change (department & admin scoped)
+  const sanitizeSocketPayload = (data) => {
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return {};
+    const { actor, employeeId, employee, department, isAdmin: _ia, role: _r, ...safeFields } = data;
+    return safeFields;
+  };
+
+  // Employee status change (department & admin scoped, server-enforced identity)
   socket.on('status_change', (data) => {
+    const safe = sanitizeSocketPayload(data);
     io.to('admin_room').to(`dept_${user.department}`).emit('status_updated', {
-      ...data,
+      ...safe,
       actor: user._id,
+      employeeId: user._id,
+      employee: user.name,
       department: user.department
     });
   });
 
-  // New activity (department-scoped / admin-scoped)
+  // New activity (department-scoped / admin-scoped, server-enforced identity)
   socket.on('new_activity', (data) => {
+    const safe = {
+      ...sanitizeSocketPayload(data),
+      actor: user._id,
+      employeeId: user._id,
+      employee: user.name,
+      department: user.department
+    };
     if (isAdm) {
-      io.to('admin_room').emit('activity_feed', data);
+      io.to('admin_room').emit('activity_feed', safe);
     } else {
-      io.to(`dept_${user.department}`).to('admin_room').emit('activity_feed', data);
+      io.to(`dept_${user.department}`).to('admin_room').emit('activity_feed', safe);
     }
   });
 
-  // Inactivity alert
+  // Inactivity alert (server-enforced identity)
   socket.on('inactivity_alert', (data) => {
-    io.to('admin_room').emit('admin_alert', { type: 'inactivity', ...data, department: user.department });
+    const safe = sanitizeSocketPayload(data);
+    io.to('admin_room').emit('admin_alert', {
+      ...safe,
+      type: 'inactivity',
+      actor: user._id,
+      employeeId: user._id,
+      employee: user.name,
+      department: user.department
+    });
   });
 
   socket.on('disconnect', () => {

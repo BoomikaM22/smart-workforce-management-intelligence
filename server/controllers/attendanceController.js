@@ -2,6 +2,7 @@ const Attendance = require('../models/Attendance');
 const WorkSchedule = require('../models/WorkSchedule');
 const Employee = require('../models/Employee');
 const Leave = require('../models/Leave');
+const { isAdmin, isManager } = require('../middleware/auth');
 const { sendAttendanceCorrectionNotification } = require('../utils/emailService');
 
 // Helper: Get YYYY-MM-DD from Date
@@ -606,23 +607,35 @@ exports.getMonthlyCalendar = async (req, res) => {
  */
 exports.getAttendanceSummary = async (req, res) => {
   try {
-    const { date } = req.query;
+    const { date, department } = req.query;
     const targetDate = date || getTodayDateString();
 
     const query = { attendanceDate: targetDate };
+    const adm = isAdmin(req.user);
+    const mgr = isManager(req.user);
 
-    // If manager, restrict to their department
-    if (!req.user.isAdmin && req.user.role === 'Manager') {
-      query.department = req.user.department;
+    if (!adm) {
+      if (mgr) {
+        if (department && department !== 'all' && department !== req.user.department) {
+          return res.status(403).json({ success: false, message: `Forbidden: Managers can only view attendance summary for ${req.user.department}.` });
+        }
+        query.department = req.user.department;
+      } else {
+        query.employee = req.user._id;
+      }
+    } else if (department && department !== 'all') {
+      query.department = department;
     }
 
     const [todayRecords, totalEmployees] = await Promise.all([
       Attendance.find(query).sort({ checkInTime: -1 }),
-      Employee.countDocuments({
-        isSyntheticAccount: false,
-        isSyntheticProfile: false,
-        ...(query.department ? { department: query.department } : {})
-      })
+      !adm && !mgr
+        ? Promise.resolve(1)
+        : Employee.countDocuments({
+            isSyntheticAccount: false,
+            isSyntheticProfile: false,
+            ...(query.department ? { department: query.department } : {})
+          })
     ]);
 
     const presentCount = todayRecords.length;
@@ -636,6 +649,7 @@ exports.getAttendanceSummary = async (req, res) => {
 
     return res.status(200).json({
       success: true,
+      scope: adm ? (query.department || 'Organization') : (mgr ? req.user.department : 'self'),
       targetDate,
       totalEmployees,
       presentCount,
@@ -733,10 +747,10 @@ exports.getCorrections = async (req, res) => {
       query.correctionStatus = { $in: ['pending', 'approved', 'rejected'] };
     }
 
-    if (!req.user.isAdmin && req.user.role !== 'Manager') {
+    if (!isAdmin(req.user) && !isManager(req.user)) {
       // Regular employee sees only own requests
       query.employee = req.user._id;
-    } else if (req.user.role === 'Manager' && !req.user.isAdmin) {
+    } else if (isManager(req.user) && !isAdmin(req.user)) {
       // Manager sees their department
       query.department = req.user.department;
     }
@@ -765,7 +779,7 @@ exports.approveCorrection = async (req, res) => {
     const { id } = req.params;
     const { comments } = req.body;
 
-    if (!req.user.isAdmin && req.user.role !== 'Manager') {
+    if (!isAdmin(req.user) && !isManager(req.user)) {
       return res.status(403).json({ success: false, message: 'Only managers and administrators can approve corrections.' });
     }
 
@@ -780,7 +794,7 @@ exports.approveCorrection = async (req, res) => {
     }
 
     // Manager department restriction
-    if (req.user.role === 'Manager' && !req.user.isAdmin) {
+    if (isManager(req.user) && !isAdmin(req.user)) {
       if (req.user.department && attendance.department && req.user.department !== attendance.department) {
         return res.status(403).json({
           success: false,
@@ -871,7 +885,7 @@ exports.rejectCorrection = async (req, res) => {
     const { id } = req.params;
     const { comments } = req.body;
 
-    if (!req.user.isAdmin && req.user.role !== 'Manager') {
+    if (!isAdmin(req.user) && !isManager(req.user)) {
       return res.status(403).json({ success: false, message: 'Only managers and administrators can reject corrections.' });
     }
 
@@ -886,7 +900,7 @@ exports.rejectCorrection = async (req, res) => {
     }
 
     // Manager department restriction
-    if (req.user.role === 'Manager' && !req.user.isAdmin) {
+    if (isManager(req.user) && !isAdmin(req.user)) {
       if (req.user.department && attendance.department && req.user.department !== attendance.department) {
         return res.status(403).json({
           success: false,

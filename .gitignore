@@ -7,20 +7,46 @@
 # Environment variable files (CRITICAL: NEVER COMMIT SECRETS)
 .env
 .env.*
-!.env.*.example
+**/.env
+**/.env.*
 !.env.example
+!.env.*.example
+!**/.env.example
+!**/.env.*.example
 credentials/
+private_uploads/
+server/private_uploads/
 
-# Dependency directories
+# Certificates, private keys, and sensitive keystores
+*.pem
+*.key
+*.p12
+*.crt
+
+# Dependency directories (including symlinks)
+node_modules
 node_modules/
+*/node_modules
 */node_modules/
+**/node_modules
+
+# Duplicate macOS / generated artifact folders & files
+* 2
+* 2/
 
 # Production build outputs
 build/
 client/build/
 dist/
 
-# Large database dumps, raw research datasets, and backups
+# Test coverage outputs
+coverage/
+.nyc_output/
+htmlcov/
+
+# Local SQLite / database files, dumps, raw research datasets, and backups
+*.db
+*.sqlite*
 database/28114247/
 database/backups/
 database/backup_*/
@@ -57,6 +83,9 @@ scratch/
 # Python / ML Service Virtual Environments and Caches
 ml_service/venv/
 venv/
+.venv/
+**/venv/
+**/.venv/
 __pycache__/
 *.py[cod]
 *$py.class

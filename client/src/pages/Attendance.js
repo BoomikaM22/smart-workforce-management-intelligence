@@ -29,11 +29,12 @@ import {
   IconLogIn,
   IconLogOut
 } from '../components/AttendanceIcons';
+import { getCurrentUser, isManagerOrAdminUser } from '../utils/authRole';
 
 const Attendance = () => {
   // Current user from localStorage
-  const user = JSON.parse(localStorage.getItem('emp_user') || '{}');
-  const isAdminOrManager = user.isAdmin || user.role === 'Manager';
+  const user = getCurrentUser();
+  const isAdminOrManager = isManagerOrAdminUser(user);
 
   // Navigation tabs: 'punch' | 'calendar' | 'corrections'
   const [activeTab, setActiveTab] = useState('punch');

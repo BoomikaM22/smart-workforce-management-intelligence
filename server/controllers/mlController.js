@@ -10,6 +10,8 @@ const isManagerUser = (user) => {
   return r === 'manager' || r === 'department manager' || r === 'team lead';
 };
 
+const round = (val, decimals = 2) => Number(Number(val || 0).toFixed(decimals));
+
 /**
  * POST /api/ml/predict-duration
  * Predict task completion duration based on planned hours, project, and task characteristics.

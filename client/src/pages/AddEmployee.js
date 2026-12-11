@@ -2,14 +2,14 @@ import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { addEmployee } from '../services/api';
 
-const DEPARTMENTS = ['Engineering','Design','Product','QA','Infra','Marketing','HR','Finance','Sales'];
-const ROLES       = ['Frontend Dev','Backend Dev','Full Stack Dev','UI Designer','UX Designer',
-                     'Product Manager','QA Engineer','DevOps','Data Analyst','HR Manager','Team Lead'];
+const DEPARTMENTS = ['Engineering','Design','Product','QA','Infra','Marketing','HR','Finance','Sales','Management'];
+const ROLES       = ['Manager','Department Manager','Team Lead','Frontend Dev','Backend Dev','Full Stack Dev','UI Designer','UX Designer',
+                     'Product Manager','QA Engineer','DevOps','Data Analyst','HR Manager'];
 
 const AddEmployee = () => {
   const navigate = useNavigate();
   const [form, setForm] = useState({
-    name:'', email:'', phone:'', role:'', department:'',
+    name:'', email:'', phone:'', role:'', designation:'', employeeIdCode:'', department:'',
     salary:'', joiningDate: new Date().toISOString().split('T')[0],
     status:'active',
   });

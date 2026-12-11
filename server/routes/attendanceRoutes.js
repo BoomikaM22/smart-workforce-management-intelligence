@@ -1,6 +1,6 @@
 const express = require('express');
 const router = express.Router();
-const { protect } = require('../middleware/auth');
+const { protect, managerOrAdmin } = require('../middleware/auth');
 const {
   checkIn,
   checkOut,
@@ -17,6 +17,7 @@ const {
   getSchedules,
   upsertSchedule
 } = require('../controllers/attendanceController');
+const managerCtrl = require('../controllers/managerController');
 
 // All attendance routes require authentication
 router.use(protect);
@@ -32,6 +33,7 @@ router.get('/today', getTodayAttendance);
 router.get('/my-history', getMyHistory);
 router.get('/monthly', getMonthlyCalendar);
 router.get('/summary', getAttendanceSummary);
+router.get('/team', managerOrAdmin, managerCtrl.getDepartmentAttendance);
 
 // Corrections
 router.post('/corrections', requestCorrection);

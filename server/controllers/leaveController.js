@@ -2,10 +2,12 @@ const mongoose = require('mongoose');
 const Leave = require('../models/Leave');
 const LeavePolicy = require('../models/LeavePolicy');
 const LeaveLedger = require('../models/LeaveLedger');
+const PermissionRequest = require('../models/PermissionRequest');
 const Holiday = require('../models/Holiday');
 const WorkSchedule = require('../models/WorkSchedule');
 const Employee = require('../models/Employee');
 const NotificationLog = require('../models/NotificationLog');
+const { isAdmin, isManager } = require('../middleware/auth');
 const { logAuditEvent } = require('../utils/auditLogger');
 const { sendLeaveApplicationAlert, sendLeaveStatusNotification } = require('../utils/emailService');
 const { withTransaction: runDbTransaction } = require('../utils/dbTransaction');
@@ -387,9 +389,17 @@ exports.addHoliday = async (req, res) => {
 exports.getLeaveBalances = async (req, res) => {
   try {
     const targetEmployeeId = req.query.employeeId || req.user._id;
+    const isSelf = String(targetEmployeeId) === String(req.user._id);
 
-    if (String(targetEmployeeId) !== String(req.user._id) && !req.user.isAdmin && req.user.role !== 'Manager' && req.user.role !== 'HR') {
+    if (!isSelf && !isAdmin(req.user) && !isManager(req.user) && req.user.role !== 'HR') {
       return res.status(403).json({ success: false, message: 'Unauthorized to view balances for other employees.' });
+    }
+    if (!isSelf && isManager(req.user) && !isAdmin(req.user) && req.user.role !== 'HR') {
+      const targetEmp = await Employee.findById(targetEmployeeId).select('department').lean();
+      if (!targetEmp) return res.status(404).json({ success: false, message: 'Employee not found.' });
+      if (targetEmp.department !== req.user.department) {
+        return res.status(403).json({ success: false, message: `Forbidden: Cannot view leave balances outside ${req.user.department}.` });
+      }
     }
 
     await seedDefaultPoliciesIfEmpty(req.user._id);
@@ -409,9 +419,17 @@ exports.getLeaveBalances = async (req, res) => {
 exports.getLeaveTransactions = async (req, res) => {
   try {
     const targetEmployeeId = req.query.employeeId || req.user._id;
+    const isSelf = String(targetEmployeeId) === String(req.user._id);
 
-    if (String(targetEmployeeId) !== String(req.user._id) && !req.user.isAdmin && req.user.role !== 'Manager' && req.user.role !== 'HR') {
+    if (!isSelf && !isAdmin(req.user) && !isManager(req.user) && req.user.role !== 'HR') {
       return res.status(403).json({ success: false, message: 'Unauthorized to view transactions.' });
+    }
+    if (!isSelf && isManager(req.user) && !isAdmin(req.user) && req.user.role !== 'HR') {
+      const targetEmp = await Employee.findById(targetEmployeeId).select('department').lean();
+      if (!targetEmp) return res.status(404).json({ success: false, message: 'Employee not found.' });
+      if (targetEmp.department !== req.user.department) {
+        return res.status(403).json({ success: false, message: `Forbidden: Cannot view leave transactions outside ${req.user.department}.` });
+      }
     }
 
     const query = { employee: targetEmployeeId };
@@ -759,13 +777,15 @@ exports.approveLeave = async (req, res) => {
     }
 
     // Role verification
-    const userRole = req.user.isAdmin ? 'Administrator' : req.user.role === 'HR' ? 'HR' : req.user.role === 'Manager' ? 'Department Manager' : null;
+    const mgr = isManager(req.user);
+    const adm = isAdmin(req.user);
+    const userRole = adm ? 'Administrator' : req.user.role === 'HR' ? 'HR' : mgr ? 'Department Manager' : null;
     if (!userRole) {
       return res.status(403).json({ success: false, message: 'Unauthorized. Only managers, HR, and administrators can approve leave.' });
     }
 
     // Manager department restriction: prevent reviewing unrelated employees
-    if (req.user.role === 'Manager' && !req.user.isAdmin && req.user.role !== 'HR') {
+    if (mgr && !adm && req.user.role !== 'HR') {
       if (req.user.department && leave.department && req.user.department !== leave.department) {
         return res.status(403).json({
           success: false,
@@ -784,16 +804,16 @@ exports.approveLeave = async (req, res) => {
     const curIdx = leave.approvalWorkflow?.currentLevelIndex || 0;
     const expectedLevel = requiredLevels[curIdx];
 
-    if (!req.user.isAdmin) {
+    if (!adm) {
       if (expectedLevel === 'HR' && req.user.role !== 'HR') {
         return res.status(403).json({ success: false, message: 'Unauthorized. Current approval tier requires HR review.' });
       }
-      if ((expectedLevel === 'Department Manager' || expectedLevel === 'Reporting Manager') && req.user.role !== 'Manager') {
+      if ((expectedLevel === 'Department Manager' || expectedLevel === 'Reporting Manager') && !mgr) {
         return res.status(403).json({ success: false, message: 'Unauthorized. Current approval tier requires Manager review.' });
       }
     }
 
-    const isFinalApproval = curIdx >= requiredLevels.length - 1 || req.user.isAdmin;
+    const isFinalApproval = curIdx >= requiredLevels.length - 1 || adm;
 
     // PART A ITEM 3: Prevent duplicate/concurrent approvals using atomic conditional update
     const updatePayload = {
@@ -965,13 +985,16 @@ exports.rejectLeave = async (req, res) => {
       return res.status(403).json({ success: false, message: 'Self-review is prohibited.' });
     }
 
+    const mgr = isManager(req.user);
+    const adm = isAdmin(req.user);
+
     // Role check
-    if (!req.user.isAdmin && req.user.role !== 'Manager' && req.user.role !== 'HR') {
+    if (!adm && !mgr && req.user.role !== 'HR') {
       return res.status(403).json({ success: false, message: 'Unauthorized to reject leaves.' });
     }
 
     // Manager department restriction
-    if (req.user.role === 'Manager' && !req.user.isAdmin && req.user.role !== 'HR') {
+    if (mgr && !adm && req.user.role !== 'HR') {
       if (req.user.department && leave.department && req.user.department !== leave.department) {
         return res.status(403).json({
           success: false,
@@ -1063,13 +1086,16 @@ exports.requestInfoLeave = async (req, res) => {
       return res.status(403).json({ success: false, message: 'Self-review is prohibited.' });
     }
 
+    const mgr = isManager(req.user);
+    const adm = isAdmin(req.user);
+
     // Role check
-    if (!req.user.isAdmin && req.user.role !== 'Manager' && req.user.role !== 'HR') {
+    if (!adm && !mgr && req.user.role !== 'HR') {
       return res.status(403).json({ success: false, message: 'Unauthorized to review leaves.' });
     }
 
     // Manager department restriction
-    if (req.user.role === 'Manager' && !req.user.isAdmin && req.user.role !== 'HR') {
+    if (mgr && !adm && req.user.role !== 'HR') {
       if (req.user.department && leave.department && req.user.department !== leave.department) {
         return res.status(403).json({
           success: false,
@@ -1274,15 +1300,32 @@ exports.getLeaves = async (req, res) => {
     const filter = {};
     if (req.query.status && req.query.status !== 'all') filter.status = req.query.status;
     if (req.query.type && req.query.type !== 'all') filter.leaveType = req.query.type;
-    if (req.query.department && req.query.department !== 'all') filter.department = req.query.department;
     if (req.query.employeeId) filter.employee = req.query.employeeId;
 
-    if (!req.user.isAdmin && req.user.role === 'Manager') {
-      filter.department = req.user.department;
+    if (req.query.startDate || req.query.endDate) {
+      filter.startDate = {};
+      if (req.query.startDate) filter.startDate.$gte = new Date(req.query.startDate);
+      if (req.query.endDate) filter.startDate.$lte = new Date(req.query.endDate);
+    }
+
+    const adm = isAdmin(req.user) || req.user.role === 'HR';
+    const mgr = isManager(req.user);
+
+    if (!adm) {
+      if (mgr) {
+        if (req.query.department && req.query.department !== 'all' && req.query.department !== req.user.department) {
+          return res.status(403).json({ success: false, message: `Forbidden: Managers can only view leaves in ${req.user.department}.` });
+        }
+        filter.department = req.user.department;
+      } else {
+        filter.employee = req.user._id;
+      }
+    } else if (req.query.department && req.query.department !== 'all') {
+      filter.department = req.query.department;
     }
 
     if (req.query.search) {
-      const q = req.query.search.trim();
+      const q = req.query.search.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       filter.$or = [
         { employeeName: { $regex: q, $options: 'i' } },
         { employeeEmail: { $regex: q, $options: 'i' } },
@@ -1293,7 +1336,7 @@ exports.getLeaves = async (req, res) => {
     const leaves = await Leave.find(filter)
       .sort({ createdAt: -1 })
       .populate('leavePolicy', 'name code isPaid')
-      .populate('employee', 'name email department role');
+      .populate('employee', 'name email department role employeeIdCode');
 
     res.json(leaves);
   } catch (err) {
@@ -1319,8 +1362,18 @@ exports.getTeamLeaveCalendar = async (req, res) => {
       endDate: { $gte: startOfMonth }
     };
 
-    if (!req.user.isAdmin && (req.user.role === 'Manager' || req.user.role === 'Department Manager' || String(req.user.role).toLowerCase() === 'manager')) {
-      filter.department = req.user.department;
+    const adm = isAdmin(req.user) || req.user.role === 'HR';
+    const mgr = isManager(req.user);
+
+    if (!adm) {
+      if (mgr) {
+        if (department && department !== 'all' && department !== req.user.department) {
+          return res.status(403).json({ success: false, message: `Forbidden: Cannot access leave calendar for ${department}.` });
+        }
+        filter.department = req.user.department;
+      } else {
+        filter.department = req.user.department;
+      }
     } else if (department && department !== 'all') {
       filter.department = department;
     }
@@ -1330,6 +1383,196 @@ exports.getTeamLeaveCalendar = async (req, res) => {
       .populate('employee', 'name email department');
 
     res.json({ success: true, month: currentMonth, count: leaves.length, leaves });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+/**
+ * ── SHORT / HOURLY PERMISSION REQUESTS ──
+ * POST /api/leaves/permissions
+ */
+exports.submitPermissionRequest = async (req, res) => {
+  try {
+    const { date, startTime, endTime, permissionType = 'personal', reason, attachmentName = '' } = req.body || {};
+    if (!date || !startTime || !endTime || !reason || !String(reason).trim()) {
+      return res.status(400).json({ success: false, message: 'date, startTime, endTime, and reason are required.' });
+    }
+
+    const [sh, sm] = String(startTime).split(':').map(Number);
+    const [eh, em] = String(endTime).split(':').map(Number);
+    if (!Number.isFinite(sh) || !Number.isFinite(sm) || !Number.isFinite(eh) || !Number.isFinite(em)) {
+      return res.status(400).json({ success: false, message: 'startTime and endTime must be valid HH:mm times.' });
+    }
+    const durationMinutes = (eh * 60 + em) - (sh * 60 + sm);
+    if (durationMinutes < 15 || durationMinutes > 480) {
+      return res.status(400).json({ success: false, message: 'Permission duration must be between 15 minutes and 8 hours.' });
+    }
+
+    const perm = await PermissionRequest.create({
+      employee: req.user._id,
+      employeeName: req.user.name,
+      employeeEmail: req.user.email,
+      department: req.user.department || 'General',
+      date,
+      startTime,
+      endTime,
+      durationMinutes,
+      permissionType,
+      reason: String(reason).trim().slice(0, 500),
+      attachmentName: String(attachmentName || '').trim().slice(0, 200),
+      status: 'Pending'
+    });
+
+    try {
+      const notif = await NotificationLog.create({
+        employee: req.user._id,
+        employeeName: req.user.name,
+        employeeEmail: req.user.email,
+        department: req.user.department || 'General',
+        recipient: req.user.email || 'manager@company.com',
+        notificationType: 'permission_request',
+        emailSubject: `New Permission Request: ${req.user.name} (${date}, ${startTime}-${endTime})`,
+        emailBodyPreview: String(reason).trim().slice(0, 140),
+        deliveryStatus: 'sent',
+        sentAt: new Date()
+      });
+      if (req.io) {
+        req.io.to(`dept_${perm.department}`).to('admin_room').emit('notification', notif);
+      }
+    } catch (e) { /* non-blocking */ }
+
+    await logAuditEvent(req, {
+      action: 'PERMISSION_REQUESTED',
+      targetModel: 'PermissionRequest',
+      targetId: perm._id,
+      description: `${req.user.name} requested ${durationMinutes}m permission on ${date}`
+    });
+
+    res.status(201).json({ success: true, permission: perm });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+/**
+ * GET /api/leaves/permissions
+ */
+exports.getPermissionRequests = async (req, res) => {
+  try {
+    const filter = {};
+    if (req.query.status && req.query.status !== 'all') filter.status = req.query.status;
+    if (req.query.employeeId) filter.employee = req.query.employeeId;
+    if (req.query.startDate || req.query.endDate) {
+      filter.date = {};
+      if (req.query.startDate) filter.date.$gte = req.query.startDate;
+      if (req.query.endDate) filter.date.$lte = req.query.endDate;
+    }
+
+    const adm = isAdmin(req.user) || req.user.role === 'HR';
+    const mgr = isManager(req.user);
+
+    if (!adm) {
+      if (mgr) {
+        if (req.query.department && req.query.department !== 'all' && req.query.department !== req.user.department) {
+          return res.status(403).json({ success: false, message: `Forbidden: Managers can only view permission requests in ${req.user.department}.` });
+        }
+        filter.department = req.user.department;
+      } else {
+        filter.employee = req.user._id;
+      }
+    } else if (req.query.department && req.query.department !== 'all') {
+      filter.department = req.query.department;
+    }
+
+    const permissions = await PermissionRequest.find(filter)
+      .populate('employee', 'name email role department employeeIdCode')
+      .sort({ createdAt: -1 })
+      .limit(200)
+      .lean();
+
+    res.json({ success: true, count: permissions.length, permissions });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+/**
+ * PATCH /api/leaves/permissions/:id/review
+ */
+exports.reviewPermissionRequest = async (req, res) => {
+  try {
+    const adm = isAdmin(req.user) || req.user.role === 'HR';
+    const mgr = isManager(req.user);
+    if (!adm && !mgr) {
+      return res.status(403).json({ success: false, message: 'Forbidden: Manager, HR, or Admin required to review permission requests.' });
+    }
+
+    const { decision, comments = '' } = req.body || {};
+    if (!['Approved', 'Rejected'].includes(decision)) {
+      return res.status(400).json({ success: false, message: 'decision must be "Approved" or "Rejected".' });
+    }
+    if (decision === 'Rejected' && (!comments || !String(comments).trim())) {
+      return res.status(400).json({ success: false, message: 'Rejection reason is required.' });
+    }
+
+    const existing = await PermissionRequest.findById(req.params.id);
+    if (!existing) return res.status(404).json({ success: false, message: 'Permission request not found.' });
+
+    if (String(existing.employee) === String(req.user._id)) {
+      return res.status(403).json({ success: false, message: 'Self-approval of permission requests is prohibited.' });
+    }
+    if (!adm && mgr && existing.department !== req.user.department) {
+      return res.status(403).json({ success: false, message: `Forbidden: Cannot review permission requests outside ${req.user.department}.` });
+    }
+    if (existing.status !== 'Pending') {
+      return res.status(409).json({ success: false, message: `Permission request has already been ${existing.status.toLowerCase()}.` });
+    }
+
+    const updated = await PermissionRequest.findOneAndUpdate(
+      { _id: req.params.id, status: 'Pending' },
+      {
+        $set: {
+          status: decision,
+          reviewedBy: req.user._id,
+          reviewedByName: req.user.name,
+          reviewedAt: new Date(),
+          decisionComments: String(comments || '').trim().slice(0, 500)
+        }
+      },
+      { new: true }
+    );
+
+    if (!updated) {
+      return res.status(409).json({ success: false, message: 'Permission request already processed.' });
+    }
+
+    try {
+      const notif = await NotificationLog.create({
+        employee: updated.employee,
+        employeeName: updated.employeeName,
+        employeeEmail: updated.employeeEmail,
+        department: updated.department,
+        recipient: updated.employeeEmail || 'employee@company.com',
+        notificationType: 'permission_status_update',
+        emailSubject: `Permission Request ${decision}: ${updated.date} (${updated.startTime}-${updated.endTime})`,
+        emailBodyPreview: updated.decisionComments || `${decision} by ${req.user.name}`,
+        deliveryStatus: 'sent',
+        sentAt: new Date()
+      });
+      if (req.io) {
+        req.io.to(`user_${updated.employee}`).emit('notification', notif);
+      }
+    } catch (e) { /* non-blocking */ }
+
+    await logAuditEvent(req, {
+      action: `PERMISSION_${decision.toUpperCase()}`,
+      targetModel: 'PermissionRequest',
+      targetId: updated._id,
+      description: `${req.user.name} ${decision.toLowerCase()} permission request for ${updated.employeeName}`
+    });
+
+    res.json({ success: true, permission: updated });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }

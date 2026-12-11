@@ -49,6 +49,13 @@ const EmployeeSchema = new mongoose.Schema({
   monitoringConsentAt: { type: Date },
   isEmailVerified:     { type: Boolean, default: false },
 
+  // Stage 3 Onboarding Activation & Password Reset Tokens (SHA-256 hashes only)
+  activationTokenHash:      { type: String, default: null },
+  activationTokenExpiresAt: { type: Date, default: null },
+  activatedAt:              { type: Date, default: null },
+  passwordResetTokenHash:   { type: String, default: null },
+  passwordResetExpiresAt:   { type: Date, default: null },
+
   // Phase 3 Dual-Token Session Security
   refreshTokenVersion: { type: Number, default: 0 },
   refreshTokens: [{

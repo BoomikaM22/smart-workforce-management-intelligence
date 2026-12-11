@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { useLocation } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import {
   getLeavePolicies,
@@ -15,8 +16,12 @@ import {
   rejectLeave,
   requestInfoLeave,
   cancelLeave,
-  getTeamLeaveCalendar
+  getTeamLeaveCalendar,
+  submitPermissionRequest,
+  getPermissionRequests,
+  reviewPermissionRequest
 } from '../services/api';
+import { getCurrentUser, isAdminUser, isManagerOrAdminUser } from '../utils/authRole';
 import {
   IconCalendar,
   IconCheckCircle,
@@ -35,12 +40,32 @@ import {
 } from '../components/AttendanceIcons';
 
 const Leave = () => {
-  const currentUser = JSON.parse(localStorage.getItem('emp_user') || '{}');
-  const isAdminOrHR = currentUser.isAdmin || currentUser.role === 'HR';
-  const isManagerOrAdmin = currentUser.isAdmin || currentUser.role === 'Manager' || currentUser.role === 'HR';
+  const location = useLocation();
+  const initialTab = new URLSearchParams(location.search).get('tab') || 'overview';
+  const currentUser = getCurrentUser();
+  const isAdminOrHR = isAdminUser(currentUser) || currentUser.role === 'HR';
+  const isManagerOrAdmin = isManagerOrAdminUser(currentUser) || currentUser.role === 'HR';
 
-  // Navigation tab state: 'overview' | 'apply' | 'my_leaves' | 'team_calendar' | 'approvals' | 'policies' | 'ledger'
-  const [activeTab, setActiveTab] = useState('overview');
+  // Navigation tab state: 'overview' | 'apply' | 'my_leaves' | 'permissions' | 'team_calendar' | 'approvals' | 'policies' | 'ledger'
+  const [activeTab, setActiveTab] = useState(initialTab);
+
+  // Approval filters
+  const [approvalSearch, setApprovalSearch] = useState('');
+  const [approvalStartDate, setApprovalStartDate] = useState('');
+  const [approvalEndDate, setApprovalEndDate] = useState('');
+
+  // Permission Requests state
+  const [permissions, setPermissions] = useState([]);
+  const [permLoading, setPermLoading] = useState(false);
+  const [permFilter, setPermFilter] = useState('All');
+  const [permForm, setPermForm] = useState({
+    date: new Date().toISOString().split('T')[0],
+    startTime: '15:00',
+    endTime: '17:00',
+    permissionType: 'personal',
+    reason: ''
+  });
+  const [permSubmitting, setPermSubmitting] = useState(false);
 
   // Balances state
   const [balances, setBalances] = useState([]);
@@ -156,14 +181,33 @@ const Leave = () => {
   const fetchApprovals = useCallback(async () => {
     setApprovalsLoading(true);
     try {
-      const res = await getLeaves({ status: approvalFilter !== 'All' ? approvalFilter : undefined });
+      const res = await getLeaves({
+        status: approvalFilter !== 'All' ? approvalFilter : undefined,
+        search: approvalSearch.trim() || undefined,
+        startDate: approvalStartDate || undefined,
+        endDate: approvalEndDate || undefined
+      });
       setApprovals(Array.isArray(res.data) ? res.data : []);
     } catch (err) {
       console.error('Error fetching approvals:', err);
     } finally {
       setApprovalsLoading(false);
     }
-  }, [approvalFilter]);
+  }, [approvalFilter, approvalSearch, approvalStartDate, approvalEndDate]);
+
+  const fetchPermissions = useCallback(async () => {
+    setPermLoading(true);
+    try {
+      const res = await getPermissionRequests({
+        status: permFilter !== 'All' ? permFilter : undefined
+      });
+      setPermissions(res.data?.permissions || []);
+    } catch (err) {
+      console.error('Error fetching permissions:', err);
+    } finally {
+      setPermLoading(false);
+    }
+  }, [permFilter]);
 
   const fetchTeamCalendar = useCallback(async (month) => {
     setCalendarLoading(true);
@@ -204,12 +248,48 @@ const Leave = () => {
   useEffect(() => {
     if (activeTab === 'approvals' && isManagerOrAdmin) {
       fetchApprovals();
+    } else if (activeTab === 'permissions') {
+      fetchPermissions();
     } else if (activeTab === 'team_calendar') {
       fetchTeamCalendar(calendarMonth);
     } else if (activeTab === 'ledger') {
       fetchTransactions();
     }
-  }, [activeTab, calendarMonth, isManagerOrAdmin, fetchApprovals, fetchTeamCalendar, fetchTransactions]);
+  }, [activeTab, calendarMonth, isManagerOrAdmin, fetchApprovals, fetchPermissions, fetchTeamCalendar, fetchTransactions]);
+
+  const handleSubmitPermission = async (e) => {
+    e.preventDefault();
+    if (!permForm.reason.trim()) {
+      toast.error('Reason is required for permission request.');
+      return;
+    }
+    setPermSubmitting(true);
+    try {
+      await submitPermissionRequest(permForm);
+      toast.success('Permission request submitted.');
+      setPermForm(p => ({ ...p, reason: '' }));
+      fetchPermissions();
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Permission submission failed.');
+    } finally {
+      setPermSubmitting(false);
+    }
+  };
+
+  const handleReviewPermission = async (id, decision) => {
+    let comments = 'Approved by Manager';
+    if (decision === 'Rejected') {
+      comments = window.prompt('Enter rejection reason:');
+      if (!comments || !comments.trim()) return;
+    }
+    try {
+      await reviewPermissionRequest(id, { decision, comments });
+      toast.success(`Permission request ${decision.toLowerCase()}.`);
+      fetchPermissions();
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Permission review failed.');
+    }
+  };
 
   // ── Handlers ──
   const handleApply = async (e) => {
@@ -354,6 +434,7 @@ const Leave = () => {
             { id: 'overview', label: 'Overview', icon: IconCalendar },
             { id: 'apply', label: 'Apply Leave', icon: IconPlus },
             { id: 'my_leaves', label: 'My Requests', icon: IconHistory },
+            { id: 'permissions', label: 'Permissions', icon: IconClock },
             { id: 'team_calendar', label: 'Team Calendar', icon: IconUserCheck },
             ...(isManagerOrAdmin ? [{ id: 'approvals', label: 'Approval Inbox', icon: IconCheckCircle }] : []),
             ...(isAdminOrHR ? [{ id: 'policies', label: 'Policies', icon: IconSettings }] : []),
@@ -897,20 +978,145 @@ const Leave = () => {
         </div>
       )}
 
+      {/* ── TAB: PERMISSIONS (Short / Hourly Permissions) ── */}
+      {activeTab === 'permissions' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <div className="card">
+            <h3 style={{ marginTop: 0, fontSize: 16, fontWeight: 700 }}>Submit Short / Hourly Permission Request</h3>
+            <form onSubmit={handleSubmitPermission} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 10, alignItems: 'end' }}>
+              <div>
+                <label className="form-label">Date</label>
+                <input type="date" className="form-input" value={permForm.date} onChange={e => setPermForm(p => ({ ...p, date: e.target.value }))} required />
+              </div>
+              <div>
+                <label className="form-label">Start Time</label>
+                <input type="time" className="form-input" value={permForm.startTime} onChange={e => setPermForm(p => ({ ...p, startTime: e.target.value }))} required />
+              </div>
+              <div>
+                <label className="form-label">End Time</label>
+                <input type="time" className="form-input" value={permForm.endTime} onChange={e => setPermForm(p => ({ ...p, endTime: e.target.value }))} required />
+              </div>
+              <div>
+                <label className="form-label">Type</label>
+                <select className="form-input" value={permForm.permissionType} onChange={e => setPermForm(p => ({ ...p, permissionType: e.target.value }))}>
+                  <option value="personal">Personal</option>
+                  <option value="early_leave">Early Leave</option>
+                  <option value="late_arrival">Late Arrival</option>
+                  <option value="mid_day_break">Mid-day Break</option>
+                  <option value="official_errand">Official Errand</option>
+                </select>
+              </div>
+              <div style={{ gridColumn: 'span 2' }}>
+                <label className="form-label">Reason *</label>
+                <input type="text" className="form-input" placeholder="Brief reason for permission..." value={permForm.reason} onChange={e => setPermForm(p => ({ ...p, reason: e.target.value }))} required />
+              </div>
+              <button type="submit" className="btn-primary" disabled={permSubmitting}>
+                {permSubmitting ? 'Submitting...' : 'Submit Permission'}
+              </button>
+            </form>
+          </div>
+
+          <div className="card">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
+              <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>
+                {isManagerOrAdmin ? 'Department Permission Requests' : 'My Permission Requests'} ({permissions.length})
+              </h3>
+              <div style={{ display: 'flex', gap: 6 }}>
+                {['All', 'Pending', 'Approved', 'Rejected'].map(st => (
+                  <button
+                    key={st}
+                    type="button"
+                    onClick={() => setPermFilter(st)}
+                    style={{
+                      padding: '5px 11px', fontSize: 12, fontWeight: 600, borderRadius: 6, border: 'none', cursor: 'pointer',
+                      background: permFilter === st ? '#2563eb' : '#f1f5f9',
+                      color: permFilter === st ? '#ffffff' : '#475569'
+                    }}
+                  >
+                    {st}
+                  </button>
+                ))}
+              </div>
+            </div>
+            {permLoading ? (
+              <p style={{ color: 'var(--text-muted)' }}>Loading permission requests...</p>
+            ) : permissions.length === 0 ? (
+              <p style={{ color: 'var(--text-muted)' }}>No permission requests found.</p>
+            ) : (
+              <div className="data-table-wrap">
+                <table className="data-table">
+                  <thead>
+                    <tr><th>Employee</th><th>Date</th><th>Time Window</th><th>Type</th><th>Reason</th><th>Status</th>{isManagerOrAdmin && <th>Actions</th>}</tr>
+                  </thead>
+                  <tbody>
+                    {permissions.map(pm => (
+                      <tr key={pm._id}>
+                        <td><strong>{pm.employee?.name || pm.employeeName}</strong></td>
+                        <td>{pm.date}</td>
+                        <td>{pm.startTime} – {pm.endTime} ({pm.durationMinutes}m)</td>
+                        <td style={{ textTransform: 'capitalize' }}>{String(pm.permissionType || '').replace(/_/g, ' ')}</td>
+                        <td>{pm.reason}{pm.decisionComments ? <div style={{ fontSize: 11, color: '#64748b' }}>Note: {pm.decisionComments}</div> : null}</td>
+                        <td><span className={`status-badge status-${String(pm.status).toLowerCase()}`}>{pm.status}</span></td>
+                        {isManagerOrAdmin && (
+                          <td>
+                            {pm.status === 'Pending' && String(pm.employee?._id || pm.employee) !== String(currentUser.id || currentUser._id) ? (
+                              <div style={{ display: 'flex', gap: 6 }}>
+                                <button type="button" onClick={() => handleReviewPermission(pm._id, 'Approved')} style={{ padding: '4px 9px', background: '#059669', color: '#fff', border: 'none', borderRadius: 4, fontSize: 11, cursor: 'pointer' }}>Approve</button>
+                                <button type="button" onClick={() => handleReviewPermission(pm._id, 'Rejected')} style={{ padding: '4px 9px', background: '#dc2626', color: '#fff', border: 'none', borderRadius: 4, fontSize: 11, cursor: 'pointer' }}>Reject</button>
+                              </div>
+                            ) : (
+                              <span style={{ fontSize: 11, color: '#64748b' }}>{pm.reviewedByName ? `By ${pm.reviewedByName}` : '—'}</span>
+                            )}
+                          </td>
+                        )}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* ── TAB 5: APPROVAL INBOX (Manager / HR / Admin) ── */}
       {activeTab === 'approvals' && isManagerOrAdmin && (
         <div className="card">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14, flexWrap: 'wrap', gap: 10 }}>
             <div>
               <h3 style={{ fontSize: 16, fontWeight: 700, color: 'var(--text-primary)', margin: 0 }}>
                 Leave Requests Approval Queue
               </h3>
               <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>
-                Review, approve, or reject employee leave requests with automatic balance deduction and email alerts
+                Review, approve, or reject employee leave requests with automatic balance deduction and alerts
               </div>
             </div>
 
-            <div style={{ display: 'flex', gap: 6 }}>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+              <input
+                type="text"
+                className="form-input"
+                placeholder="Search employee..."
+                value={approvalSearch}
+                onChange={e => setApprovalSearch(e.target.value)}
+                style={{ width: 160, padding: '5px 10px', fontSize: 12 }}
+              />
+              <input
+                type="date"
+                className="form-input"
+                value={approvalStartDate}
+                onChange={e => setApprovalStartDate(e.target.value)}
+                style={{ width: 'auto', padding: '5px 8px', fontSize: 12 }}
+                aria-label="Filter from date"
+              />
+              <input
+                type="date"
+                className="form-input"
+                value={approvalEndDate}
+                onChange={e => setApprovalEndDate(e.target.value)}
+                style={{ width: 'auto', padding: '5px 8px', fontSize: 12 }}
+                aria-label="Filter to date"
+              />
               {['Pending', 'Approved', 'Rejected', 'All'].map(st => (
                 <button
                   key={st}

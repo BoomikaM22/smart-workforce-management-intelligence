@@ -19,7 +19,10 @@ const {
   getMyLeaves,
   getLeaves,
   getTeamLeaveCalendar,
-  deleteLeave
+  deleteLeave,
+  submitPermissionRequest,
+  getPermissionRequests,
+  reviewPermissionRequest
 } = require('../controllers/leaveController');
 
 // All leave endpoints require authentication
@@ -48,6 +51,11 @@ router.patch('/:id/approve', approveLeave);
 router.patch('/:id/reject', rejectLeave);
 router.patch('/:id/request-info', requestInfoLeave);
 router.post('/:id/cancel', cancelLeave);
+
+// ── Short / Hourly Permission Requests ──
+router.post('/permissions', submitPermissionRequest);
+router.get('/permissions', getPermissionRequests);
+router.patch('/permissions/:id/review', reviewPermissionRequest);
 
 // ── General Admin / Management Queries ──
 router.get('/', getLeaves);

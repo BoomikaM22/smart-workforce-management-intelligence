@@ -2,6 +2,7 @@ const Activity = require('../models/Activity');
 const Employee = require('../models/Employee');
 const Task     = require('../models/Task');
 const mongoose = require('mongoose');
+const { isAdmin, isManager } = require('../middleware/auth');
 
 // In-memory cache for fast dashboard loading
 const cacheStore = {};
@@ -13,6 +14,25 @@ exports.getActivities = async (req, res) => {
     if (req.query.empId) filter.employee = req.query.empId;
     if (req.query.userId) filter.userId = req.query.userId;
     if (req.query.taskId) filter.taskId = req.query.taskId;
+
+    // RBAC Scoping: regular employees see only self; Managers see only department employees
+    if (!isAdmin(req.user)) {
+      if (isManager(req.user)) {
+        const deptEmps = await Employee.find({ department: req.user.department }).select('_id').lean();
+        const deptIds = deptEmps.map(e => e._id);
+        if (req.query.empId) {
+          const isInDept = deptIds.some(id => String(id) === String(req.query.empId));
+          if (!isInDept) {
+            return res.status(403).json({ success: false, message: `Forbidden: Employee outside ${req.user.department}.` });
+          }
+          filter.employee = new mongoose.Types.ObjectId(req.query.empId);
+        } else {
+          filter.employee = { $in: deptIds };
+        }
+      } else {
+        filter.employee = req.user._id;
+      }
+    }
 
     // Filter by data origin (Condition 4: Keep historical Gryzzly separate from current app events)
     if (req.query.origin === 'live') {
@@ -79,9 +99,10 @@ exports.getActivities = async (req, res) => {
 
 exports.logActivity = async (req, res) => {
   try {
-    const { employee, type, message, metadata } = req.body;
+    const { type, message, metadata } = req.body;
+    const employee = isAdmin(req.user) && req.body.employee ? req.body.employee : req.user._id;
 
-    let empName = 'Unknown';
+    let empName = req.user.name || 'Unknown';
     if (employee && mongoose.Types.ObjectId.isValid(employee)) {
       const emp = await Employee.findById(employee).select('name');
       if (emp) empName = emp.name;

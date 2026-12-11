@@ -24,6 +24,7 @@ import {
   getPrintableReportPayload
 } from '../services/api';
 import MLIntelligenceSection from '../components/MLIntelligenceSection';
+import { getCurrentUser, isManagerUser } from '../utils/authRole';
 import {
   IconBarChart,
   IconUsers,
@@ -73,6 +74,8 @@ const CustomTooltip = ({ active, payload, label, unit = '' }) => {
 };
 
 const Analytics = () => {
+  const currentUser = getCurrentUser();
+  const isManager = isManagerUser(currentUser);
   // Navigation tabs: 'dashboard' | 'departments' | 'attendance' | 'leaves' | 'insights' | 'reports'
   const [activeTab, setActiveTab] = useState('dashboard');
 
@@ -776,15 +779,24 @@ const Analytics = () => {
               <div>
                 <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: '#475569', marginBottom: 4 }}>Department:</label>
                 <select
-                  value={reportFilter.department}
+                  value={isManager ? (currentUser.department || 'Engineering') : reportFilter.department}
+                  disabled={isManager}
                   onChange={(e) => setReportFilter(prev => ({ ...prev, department: e.target.value }))}
                   style={{ width: '100%', padding: '8px 10px', fontSize: 13, borderRadius: 6, border: '1px solid #cbd5e1' }}
                 >
-                  <option value="all">All Departments</option>
-                  <option value="Engineering">Engineering</option>
-                  <option value="Product">Product</option>
-                  <option value="Operations">Operations</option>
-                  <option value="Management">Management</option>
+                  {isManager ? (
+                    <option value={currentUser.department}>{currentUser.department}</option>
+                  ) : (
+                    <>
+                      <option value="all">All Departments</option>
+                      <option value="Engineering">Engineering</option>
+                      <option value="Sales">Sales</option>
+                      <option value="Design">Design</option>
+                      <option value="Product">Product</option>
+                      <option value="Operations">Operations</option>
+                      <option value="Management">Management</option>
+                    </>
+                  )}
                 </select>
               </div>
 
@@ -833,7 +845,7 @@ const Analytics = () => {
                 </button>
 
                 <button
-                  onClick={handlePrintableReport}
+                  onClick={() => { handlePrintableReport(); setTimeout(() => window.print(), 300); }}
                   style={{
                     display: 'flex',
                     alignItems: 'center',
@@ -850,7 +862,7 @@ const Analytics = () => {
                   }}
                 >
                   <IconPrinter size={14} />
-                  Print View
+                  Print / PDF
                 </button>
               </div>
             </div>
@@ -908,7 +920,7 @@ const Analytics = () => {
       {/* ── ML Workforce Intelligence Tab ── */}
       {activeTab === 'ml' && (
         <div style={{ marginTop: 16 }}>
-          <MLIntelligenceSection department="all" />
+          <MLIntelligenceSection department={isManager ? (currentUser.department || 'Engineering') : 'all'} />
         </div>
       )}
     </div>

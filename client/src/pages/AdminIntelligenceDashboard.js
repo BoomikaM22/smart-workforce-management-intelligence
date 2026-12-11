@@ -10,6 +10,19 @@ import ChartCard from '../components/ui/ChartCard';
 import DataTable from '../components/ui/DataTable';
 import StatusBadge from '../components/ui/StatusBadge';
 import { LoadingState, ErrorState, EmptyState } from '../components/ui/StateFeedback';
+import {
+  IconClock,
+  IconSparkles,
+  IconRefreshCw,
+  IconUsers,
+  IconTrendingUp,
+  IconCheckCircle,
+  IconCalendar,
+  IconBell,
+  IconUmbrella,
+  IconBuilding,
+  IconShieldCheck
+} from '../components/AttendanceIcons';
 
 const AdminIntelligenceDashboard = () => {
   const navigate = useNavigate();
@@ -70,48 +83,46 @@ const AdminIntelligenceDashboard = () => {
 
   return (
     <div>
-      <div className="ds-page-header">
-        <div>
-          <h1 className="ds-page-title">Enterprise Administration & Intelligence</h1>
-          <p className="ds-page-subtitle">
-            Live MongoDB workforce overview · Generated {data.generatedAt ? new Date(data.generatedAt).toLocaleString() : 'now'}
-          </p>
-        </div>
-        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-          <button
-            type="button"
-            className="ds-btn"
-            onClick={() => navigate('/ai-assistant')}
-            style={{
-              padding: '9px 16px',
-              borderRadius: 8,
-              border: 'none',
-              background: '#2563eb',
-              color: '#ffffff',
-              fontWeight: 700,
-              fontSize: 13,
-              cursor: 'pointer'
-            }}
-          >
-            🤖 Open AI Assistant
-          </button>
-          <button
-            type="button"
-            className="ds-btn"
-            onClick={fetchOverview}
-            style={{
-              padding: '9px 14px',
-              borderRadius: 8,
-              border: '1px solid var(--border, #cbd5e1)',
-              background: '#ffffff',
-              color: 'var(--text-primary, #0f172a)',
-              fontWeight: 600,
-              fontSize: 13,
-              cursor: 'pointer'
-            }}
-          >
-            ↻ Refresh Live Data
-          </button>
+      <div className="dash-hero-banner">
+        <div className="dash-hero-content">
+          <div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <h1 className="dash-hero-title">Enterprise Administration & Intelligence</h1>
+              <span className="dash-pill-glass">
+                <span className="live-dot" style={{ width: 6, height: 6 }} />
+                Live Telemetry
+              </span>
+            </div>
+            <p className="dash-hero-subtitle">
+              Live MongoDB workforce overview · Generated {data.generatedAt ? new Date(data.generatedAt).toLocaleString() : 'now'}
+            </p>
+          </div>
+          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="dash-hero-btn"
+              onClick={() => navigate('/department-timeline')}
+            >
+              <IconClock size={14} color="#38bdf8" />
+              <span>Workday Timeline →</span>
+            </button>
+            <button
+              type="button"
+              className="dash-hero-btn dash-hero-btn-primary"
+              onClick={() => navigate('/ai-assistant')}
+            >
+              <IconSparkles size={14} />
+              <span>Open AI Assistant</span>
+            </button>
+            <button
+              type="button"
+              className="dash-hero-btn"
+              onClick={fetchOverview}
+            >
+              <IconRefreshCw size={14} />
+              <span>Refresh Live Data</span>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -120,33 +131,41 @@ const AdminIntelligenceDashboard = () => {
         <StatCard
           label="Total Workforce"
           value={workforce.totalEmployees ?? 0}
-          subtitle={`${(workforce.activeEmployees ?? 0).toLocaleString()} active · ${(workforce.onBreak ?? workforce.breakEmployees ?? 0).toLocaleString()} break`}
+          subtitle={`${(workforce.activeEmployees ?? 0).toLocaleString()} active · ${(workforce.operationalStaffCount ?? 0).toLocaleString()} core staff`}
           tone="blue"
+          icon={<IconUsers size={16} color="#2563eb" />}
+          index={0}
         />
         <StatCard
           label="Avg Productivity"
           value={`${workforce.avgProductivityScore ?? 0}/100`}
-          subtitle={`${(workforce.inactiveEmployees ?? 0).toLocaleString()} inactive · ${(workforce.disabledEmployees ?? 0).toLocaleString()} disabled`}
+          subtitle={`Core staff avg · ${tasks.onTimeDeliveryPct ?? 0}% on-time delivery`}
           tone="green"
+          icon={<IconTrendingUp size={16} color="#059669" />}
+          index={1}
         />
         <StatCard
           label="Task Completion"
           value={`${tasks.completionRatePct ?? 0}%`}
-          subtitle={`${(tasks.completedTasks ?? 0).toLocaleString()} of ${(tasks.totalTasks ?? 0).toLocaleString()} tasks · ${(tasks.overdueTasks ?? 0).toLocaleString()} overdue`}
+          subtitle={`${(tasks.completedTasks ?? 0).toLocaleString()} of ${(tasks.operationalTotalTasks ?? tasks.totalTasks ?? 0).toLocaleString()} live tasks · Avg ${tasks.avgCompletionHours ?? 0}h turnaround`}
           tone="purple"
+          icon={<IconCheckCircle size={16} color="#7c3aed" />}
+          index={2}
         />
         <StatCard
           label="Today Attendance & Leaves"
           value={`${attendance.todayPresent ?? 0} Present`}
-          subtitle={`${attendance.todayLate ?? 0} late · ${leaves.Pending ?? 0} pending leaves`}
+          subtitle={`${attendance.todayLate ?? 0} late · ${leaves.Pending ?? 0} leaves · ${leaves.permissions?.Pending ?? 0} permissions pending`}
           tone="amber"
+          icon={<IconCalendar size={16} color="#d97706" />}
+          index={3}
         />
       </div>
 
       {/* AI Insights & Notifications */}
       <div className="ds-grid-2" style={{ marginBottom: 20 }}>
         <SectionCard
-          title="🤖 AI Workforce Insights"
+          title={<span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}><IconSparkles size={16} color="#7c3aed" /> AI Workforce Insights</span>}
           subtitle={`Provider: ${aiInsights.provider || 'grounded-local'} · Grounded in live database aggregations`}
           action={
             <StatusBadge variant={aiInsights.externalConfigured ? 'success' : 'info'}>
@@ -166,7 +185,7 @@ const AdminIntelligenceDashboard = () => {
         </SectionCard>
 
         <SectionCard
-          title="🔔 Notifications & System Alerts"
+          title={<span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}><IconBell size={16} color="#ef4444" /> Notifications & System Alerts</span>}
           subtitle={`${notifications.unreadCount ?? 0} unread alert(s)`}
           action={
             <StatusBadge variant={(notifications.unreadCount ?? 0) > 0 ? 'warning' : 'success'}>
@@ -180,12 +199,12 @@ const AdminIntelligenceDashboard = () => {
                 <div key={n._id} style={{
                   padding: '8px 10px',
                   borderRadius: 8,
-                  background: n.read ? '#f8fafc' : '#eff6ff',
-                  border: '1px solid #e2e8f0',
+                  background: n.read ? 'var(--bg-elevated)' : 'var(--blue-50)',
+                  border: '1px solid var(--border)',
                   fontSize: 12
                 }}>
-                  <div style={{ fontWeight: 700, color: '#0f172a' }}>{n.title || n.type || 'Notification'}</div>
-                  <div style={{ color: '#475569', marginTop: 2 }}>{n.message}</div>
+                  <div style={{ fontWeight: 700, color: 'var(--text-primary)' }}>{n.title || n.type || 'Notification'}</div>
+                  <div style={{ color: 'var(--text-secondary)', marginTop: 2 }}>{n.message}</div>
                 </div>
               ))}
             </div>
@@ -203,12 +222,22 @@ const AdminIntelligenceDashboard = () => {
           hasData={Array.isArray(attendance.recent7Days) && attendance.recent7Days.length > 0}
         >
           <AreaChart data={attendance.recent7Days || []}>
-            <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+            <defs>
+              <linearGradient id="adminPresentGrad" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="5%" stopColor="#2563eb" stopOpacity={0.35} />
+                <stop offset="95%" stopColor="#2563eb" stopOpacity={0.03} />
+              </linearGradient>
+              <linearGradient id="adminLateGrad" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="5%" stopColor="#f59e0b" stopOpacity={0.35} />
+                <stop offset="95%" stopColor="#f59e0b" stopOpacity={0.03} />
+              </linearGradient>
+            </defs>
+            <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
             <XAxis dataKey="date" tick={{ fontSize: 11 }} />
-            <YAxis tick={{ fontSize: 11 }} />
-            <Tooltip />
-            <Area type="monotone" dataKey="present" name="Present" stroke="#2563eb" fill="#bfdbfe" />
-            <Area type="monotone" dataKey="late" name="Late" stroke="#d97706" fill="#fde68a" />
+            <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
+            <Tooltip contentStyle={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border)', borderRadius: 10, color: 'var(--text-primary)' }} />
+            <Area type="monotone" dataKey="present" name="Present" stroke="#2563eb" fill="url(#adminPresentGrad)" strokeWidth={2.5} />
+            <Area type="monotone" dataKey="late" name="Late" stroke="#f59e0b" fill="url(#adminLateGrad)" strokeWidth={2.5} />
           </AreaChart>
         </ChartCard>
 
@@ -230,19 +259,22 @@ const AdminIntelligenceDashboard = () => {
 
       {/* Leave Analytics & Task Priority Breakdown */}
       <div className="ds-grid-2" style={{ marginBottom: 20 }}>
-        <SectionCard title="🏖️ Leave Analytics" subtitle="Live leave status and category counts">
+        <SectionCard title={<span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}><IconUmbrella size={16} color="#14b8a6" /> Leave &amp; Permission Analytics</span>} subtitle="Live leave status, permission requests, and category counts">
           <div className="ds-grid-3" style={{ marginBottom: 12 }}>
             <div style={{ padding: 10, borderRadius: 8, background: '#fffbeb', border: '1px solid #fde68a' }}>
-              <div style={{ fontSize: 11, fontWeight: 700, color: '#92400e' }}>PENDING</div>
+              <div style={{ fontSize: 11, fontWeight: 700, color: '#92400e' }}>PENDING LEAVES</div>
               <div style={{ fontSize: 20, fontWeight: 800, color: '#b45309' }}>{leaves.Pending ?? 0}</div>
+              <div style={{ fontSize: 11, color: '#92400e', marginTop: 2 }}>{leaves.permissions?.Pending ?? 0} permissions</div>
             </div>
             <div style={{ padding: 10, borderRadius: 8, background: '#ecfdf5', border: '1px solid #a7f3d0' }}>
-              <div style={{ fontSize: 11, fontWeight: 700, color: '#065f46' }}>APPROVED</div>
+              <div style={{ fontSize: 11, fontWeight: 700, color: '#065f46' }}>APPROVED LEAVES</div>
               <div style={{ fontSize: 20, fontWeight: 800, color: '#047857' }}>{leaves.Approved ?? 0}</div>
+              <div style={{ fontSize: 11, color: '#065f46', marginTop: 2 }}>{leaves.permissions?.Approved ?? 0} permissions</div>
             </div>
             <div style={{ padding: 10, borderRadius: 8, background: '#fef2f2', border: '1px solid #fecaca' }}>
-              <div style={{ fontSize: 11, fontWeight: 700, color: '#991b1b' }}>REJECTED</div>
+              <div style={{ fontSize: 11, fontWeight: 700, color: '#991b1b' }}>REJECTED LEAVES</div>
               <div style={{ fontSize: 20, fontWeight: 800, color: '#b91c1c' }}>{leaves.Rejected ?? 0}</div>
+              <div style={{ fontSize: 11, color: '#991b1b', marginTop: 2 }}>{leaves.permissions?.Rejected ?? 0} permissions</div>
             </div>
           </div>
           {Array.isArray(leaves.byType) && leaves.byType.length > 0 && (
@@ -274,7 +306,7 @@ const AdminIntelligenceDashboard = () => {
 
       {/* Department Performance Table */}
       <SectionCard
-        title="🏢 Department Performance Summary"
+        title={<span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}><IconBuilding size={16} color="#0ea5e9" /> Department Performance Summary</span>}
         subtitle="Top departments ranked by headcount and live productivity"
         style={{ marginBottom: 20 }}
       >
@@ -287,7 +319,7 @@ const AdminIntelligenceDashboard = () => {
       </SectionCard>
 
       {/* Recent Audit Trail */}
-      <SectionCard title="🛡️ Recent Security & Administrative Audit Trail" subtitle="Latest verified audit events">
+      <SectionCard title={<span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}><IconShieldCheck size={16} color="#10b981" /> Recent Security & Administrative Audit Trail</span>} subtitle="Latest verified audit events">
         {auditSummary.length > 0 ? (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             {auditSummary.map((log, i) => (
@@ -297,16 +329,16 @@ const AdminIntelligenceDashboard = () => {
                 gap: 12,
                 padding: '8px 10px',
                 borderRadius: 8,
-                background: '#f8fafc',
-                border: '1px solid #e2e8f0',
+                background: 'var(--bg-elevated)',
+                border: '1px solid var(--border)',
                 fontSize: 12,
                 flexWrap: 'wrap'
               }}>
                 <div>
                   <StatusBadge variant={log.status === 'warning' ? 'warning' : 'info'}>{log.action}</StatusBadge>{' '}
-                  <span style={{ fontWeight: 600 }}>{log.actorName || 'System'}</span> — {log.description}
+                  <span style={{ fontWeight: 600, color: 'var(--text-primary)' }}>{log.actorName || 'System'}</span> — <span style={{ color: 'var(--text-secondary)' }}>{log.description}</span>
                 </div>
-                <div style={{ color: '#64748b' }}>
+                <div style={{ color: 'var(--text-muted)' }}>
                   {log.timestamp ? new Date(log.timestamp).toLocaleString() : ''}
                 </div>
               </div>

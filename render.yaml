@@ -25,14 +25,28 @@ services:
       - key: JWT_SECRET
         generateValue: true # Render automatically generates a 256-bit cryptographically secure token
       - key: CLIENT_URL
-        sync: false # Set to Frontend Static Site URL (e.g. https://empmonitor-web.onrender.com)
+        sync: false # Set to Frontend URL (e.g. https://swmi-web.vercel.app or https://empmonitor-web.onrender.com)
+      - key: ML_SERVICE_URL
+        sync: false # Set to deployed FastAPI ML service URL (e.g. https://swmi-ml-service.onrender.com)
       - key: MONGO_MAX_POOL_SIZE
         value: 10 # Optimized for Atlas M0 Free Tier (100 connection limit)
       - key: MONGO_MIN_POOL_SIZE
         value: 2
 
   # ----------------------------------------------------------------------------
-  # 2. Frontend Web Application (React 18 Static Site CDN)
+  # 2. Python ML Intelligence Microservice (FastAPI + HistGradientBoosting + IsolationForest)
+  # ----------------------------------------------------------------------------
+  - type: web
+    name: swmi-ml-service
+    runtime: python
+    plan: free
+    rootDir: ml_service
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+
+  # ----------------------------------------------------------------------------
+  # 3. Frontend Web Application (React 18 Static Site CDN — optional alternative to Vercel)
   # ----------------------------------------------------------------------------
   - type: static
     name: empmonitor-web
@@ -47,3 +61,5 @@ services:
     envVars:
       - key: REACT_APP_API_URL
         sync: false # Set to Backend URL with /api suffix (e.g. https://empmonitor-api.onrender.com/api)
+      - key: REACT_APP_SOCKET_URL
+        sync: false # Optional override; derived automatically from REACT_APP_API_URL if omitted

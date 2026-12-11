@@ -2,7 +2,8 @@ const WebsiteActivity = require('../models/WebsiteActivity');
 const WebsitePolicy   = require('../models/WebsitePolicy');
 const NotificationLog = require('../models/NotificationLog');
 const Employee        = require('../models/Employee');
-const { sendWebsiteActivityAlert, sendAdminViolationAlert } = require('../utils/emailService');
+const { isAdmin, isManager } = require('../middleware/auth');
+const { sendWebsiteActivityAlert, sendAdminViolationAlert, verifySmtpConfiguration } = require('../utils/emailService');
 const mongoose        = require('mongoose');
 
 // Seed default policies (Condition 3)
@@ -132,20 +133,28 @@ exports.recordActivityEvent = async (req, res) => {
       dur = Math.max(0, Math.round((end.getTime() - start.getTime()) / 1000));
     }
 
-    // Determine employee reference
-    let emp = null;
-    let finalEmpId = employeeId;
-    let finalName = employeeName;
-    let finalEmail = employeeEmail;
-    let finalDept = department || 'General';
-
-    if (employeeId && mongoose.Types.ObjectId.isValid(employeeId)) {
-      emp = await Employee.findById(employeeId).select('name email department externalId');
-    } else if (employeeExternalId) {
-      emp = await Employee.findOne({ externalId: employeeExternalId }).select('name email department externalId');
-    } else if (req.user) {
-      emp = req.user;
+    // Determine employee reference — enforce authenticated session identity for non-admins
+    let emp = req.user;
+    if (isAdmin(req.user)) {
+      if (employeeId && mongoose.Types.ObjectId.isValid(employeeId)) {
+        emp = await Employee.findById(employeeId).select('name email department externalId');
+      } else if (employeeExternalId) {
+        emp = await Employee.findOne({ externalId: employeeExternalId }).select('name email department externalId');
+      }
+    } else if (
+      (employeeId && String(employeeId) !== String(req.user._id)) ||
+      (employeeExternalId && req.user.externalId && String(employeeExternalId) !== String(req.user.externalId))
+    ) {
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden: Cannot record website activity under another employee identity.'
+      });
     }
+
+    let finalEmpId = req.user._id;
+    let finalName = req.user.name;
+    let finalEmail = req.user.email;
+    let finalDept = req.user.department || department || 'General';
 
     if (emp) {
       finalEmpId = emp._id;
@@ -255,10 +264,29 @@ exports.recordActivityEvent = async (req, res) => {
 exports.getAllActivities = async (req, res) => {
   try {
     const filter = {};
+    const adm = isAdmin(req.user);
+    const mgr = isManager(req.user);
 
-    // Condition 11: Non-admin employees may only see their own activities
-    if (!req.user?.isAdmin) {
-      filter.employee = req.user._id;
+    // Condition 11: Non-admin employees see only self; Managers see strictly their department
+    if (!adm) {
+      if (mgr) {
+        if (req.query.department && req.query.department !== 'all' && req.query.department !== req.user.department) {
+          return res.status(403).json({ success: false, message: `Forbidden: Managers can only access activity for ${req.user.department}.` });
+        }
+        filter.department = req.user.department;
+        if (req.query.employeeId) {
+          const targetEmp = mongoose.Types.ObjectId.isValid(req.query.employeeId)
+            ? await Employee.findById(req.query.employeeId).select('department').lean()
+            : await Employee.findOne({ externalId: req.query.employeeId }).select('department').lean();
+          if (targetEmp && targetEmp.department !== req.user.department) {
+            return res.status(403).json({ success: false, message: 'Forbidden: Employee belongs to another department.' });
+          }
+          if (mongoose.Types.ObjectId.isValid(req.query.employeeId)) filter.employee = req.query.employeeId;
+          else filter.employeeExternalId = req.query.employeeId;
+        }
+      } else {
+        filter.employee = req.user._id;
+      }
     } else if (req.query.employeeId) {
       if (mongoose.Types.ObjectId.isValid(req.query.employeeId)) {
         filter.employee = req.query.employeeId;
@@ -271,7 +299,7 @@ exports.getAllActivities = async (req, res) => {
       filter.category = req.query.category;
     }
 
-    if (req.query.department && req.query.department !== 'all') {
+    if (adm && req.query.department && req.query.department !== 'all') {
       filter.department = req.query.department;
     }
 
@@ -325,10 +353,23 @@ exports.getAllActivities = async (req, res) => {
 exports.getEmployeeActivity = async (req, res) => {
   try {
     const targetId = req.params.id;
+    const adm = isAdmin(req.user);
+    const mgr = isManager(req.user);
+    const isSelf = req.user?._id.toString() === targetId || req.user?.externalId === targetId;
 
     // Authorization check
-    if (!req.user?.isAdmin && req.user?._id.toString() !== targetId && req.user?.externalId !== targetId) {
-      return res.status(403).json({ message: 'Forbidden. You may only view your own activity records.' });
+    if (!adm && !isSelf) {
+      if (mgr) {
+        const targetEmp = mongoose.Types.ObjectId.isValid(targetId)
+          ? await Employee.findById(targetId).select('department').lean()
+          : await Employee.findOne({ $or: [{ externalId: targetId }, { employeeIdCode: targetId }] }).select('department').lean();
+        if (!targetEmp) return res.status(404).json({ message: 'Employee not found.' });
+        if (targetEmp.department !== req.user.department) {
+          return res.status(403).json({ message: `Forbidden. Managers can only view activity in ${req.user.department}.` });
+        }
+      } else {
+        return res.status(403).json({ message: 'Forbidden. You may only view your own activity records.' });
+      }
     }
 
     const query = mongoose.Types.ObjectId.isValid(targetId)
@@ -365,6 +406,13 @@ exports.getEmployeeActivity = async (req, res) => {
  */
 exports.getSummaryMetrics = async (req, res) => {
   try {
+    const adm = isAdmin(req.user);
+    const mgr = isManager(req.user);
+    if (!adm && !mgr) {
+      return res.status(403).json({ message: 'Forbidden: Manager or Admin required.' });
+    }
+    const deptFilter = !adm && mgr ? { department: req.user.department } : {};
+
     const [
       monitoredEmployees,
       totalSwitches,
@@ -372,14 +420,14 @@ exports.getSummaryMetrics = async (req, res) => {
       thresholdEmployees,
       notificationsSent
     ] = await Promise.all([
-      Employee.countDocuments({ monitoringConsent: true }),
-      WebsiteActivity.countDocuments({ eventType: { $in: ['tab_switch_away', 'tab_switch_back'] } }),
+      Employee.countDocuments({ monitoringConsent: true, ...deptFilter }),
+      WebsiteActivity.countDocuments({ ...deptFilter, eventType: { $in: ['tab_switch_away', 'tab_switch_back'] } }),
       WebsiteActivity.aggregate([
-        { $match: { category: 'NON_PRODUCTIVE' } },
+        { $match: { ...deptFilter, category: 'NON_PRODUCTIVE' } },
         { $group: { _id: null, totalSeconds: { $sum: '$durationSeconds' } } }
       ]),
-      WebsiteActivity.distinct('employee', { thresholdExceeded: true }),
-      NotificationLog.countDocuments()
+      WebsiteActivity.distinct('employee', { ...deptFilter, thresholdExceeded: true }),
+      NotificationLog.countDocuments(deptFilter)
     ]);
 
     const totalNonWorkSeconds = nonWorkAgg[0]?.totalSeconds || 0;
@@ -387,7 +435,7 @@ exports.getSummaryMetrics = async (req, res) => {
     // Daily activity trends (last 7 days)
     const sevenDaysAgo = new Date(Date.now() - 7 * 86400000);
     const dailyTrends = await WebsiteActivity.aggregate([
-      { $match: { startedAt: { $gte: sevenDaysAgo } } },
+      { $match: { ...deptFilter, startedAt: { $gte: sevenDaysAgo } } },
       {
         $group: {
           _id: { $dateToString: { format: '%Y-%m-%d', date: '$startedAt' } },
@@ -431,7 +479,15 @@ exports.getSummaryMetrics = async (req, res) => {
  */
 exports.getTopDomains = async (req, res) => {
   try {
+    const adm = isAdmin(req.user);
+    const mgr = isManager(req.user);
+    if (!adm && !mgr) {
+      return res.status(403).json({ message: 'Forbidden: Manager or Admin required.' });
+    }
+    const matchStage = !adm && mgr ? [{ $match: { department: req.user.department } }] : [];
+
     const topDomains = await WebsiteActivity.aggregate([
+      ...matchStage,
       {
         $group: {
           _id: '$domain',
@@ -488,29 +544,50 @@ exports.submitExplanation = async (req, res) => {
 /**
  * ── Notifications Audit Logs & Real-Time Notification Management ──
  */
+function buildNotificationScopeFilter(user) {
+  const filter = {};
+  if (!isAdmin(user)) {
+    if (isManager(user)) {
+      filter.$or = [
+        { employee: user._id },
+        { recipient: user.email },
+        { department: user.department }
+      ];
+    } else {
+      filter.$or = [
+        { employee: user._id },
+        { recipient: user.email }
+      ];
+    }
+  }
+  return filter;
+}
+
 exports.getNotifications = async (req, res) => {
   try {
-    const filter = {};
-    if (!req.user?.isAdmin) {
-      const isMgr = req.user.role === 'Manager' || req.user.role === 'Department Manager' || String(req.user.role).toLowerCase() === 'manager';
-      if (isMgr) {
-        filter.$or = [
-          { employee: req.user._id },
-          { recipient: req.user.email },
-          { department: req.user.department }
-        ];
-      } else {
-        filter.$or = [
-          { employee: req.user._id },
-          { recipient: req.user.email }
-        ];
-      }
+    const filter = buildNotificationScopeFilter(req.user);
+    if (req.query.unreadOnly === 'true') {
+      filter.read = { $ne: true };
+    }
+    if (req.query.type && req.query.type !== 'all') {
+      filter.notificationType = req.query.type;
     }
     const notifications = await NotificationLog.find(filter)
       .sort({ sentAt: -1 })
       .limit(100)
       .lean();
     res.json(notifications);
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+};
+
+exports.getUnreadCount = async (req, res) => {
+  try {
+    const filter = buildNotificationScopeFilter(req.user);
+    filter.read = { $ne: true };
+    const unreadCount = await NotificationLog.countDocuments(filter);
+    res.json({ success: true, unreadCount });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
@@ -524,8 +601,8 @@ exports.getNotificationById = async (req, res) => {
     }
 
     // Role-based notification authorization
-    if (!req.user?.isAdmin) {
-      const isMgr = req.user.role === 'Manager' || req.user.role === 'Department Manager' || String(req.user.role).toLowerCase() === 'manager';
+    if (!isAdmin(req.user)) {
+      const isMgr = isManager(req.user);
       const isRecipient = notif.recipient && notif.recipient.toLowerCase() === req.user.email.toLowerCase();
       const isOwner = notif.employee && String(notif.employee) === String(req.user._id);
       const isDeptMgr = isMgr && notif.department && notif.department === req.user.department;
@@ -549,8 +626,8 @@ exports.markNotificationRead = async (req, res) => {
     }
 
     // Authorization: User can only mark their own or permitted department notifications
-    if (!req.user?.isAdmin) {
-      const isMgr = req.user.role === 'Manager' || req.user.role === 'Department Manager' || String(req.user.role).toLowerCase() === 'manager';
+    if (!isAdmin(req.user)) {
+      const isMgr = isManager(req.user);
       const isRecipient = notif.recipient && notif.recipient.toLowerCase() === req.user.email.toLowerCase();
       const isOwner = notif.employee && String(notif.employee) === String(req.user._id);
       const isDeptMgr = isMgr && notif.department && notif.department === req.user.department;
@@ -572,23 +649,10 @@ exports.markNotificationRead = async (req, res) => {
 
 exports.markAllNotificationsRead = async (req, res) => {
   try {
-    const filter = { read: { $ne: true } };
-
-    if (!req.user?.isAdmin) {
-      const isMgr = req.user.role === 'Manager' || req.user.role === 'Department Manager' || String(req.user.role).toLowerCase() === 'manager';
-      if (isMgr) {
-        filter.$or = [
-          { employee: req.user._id },
-          { recipient: req.user.email },
-          { department: req.user.department }
-        ];
-      } else {
-        filter.$or = [
-          { employee: req.user._id },
-          { recipient: req.user.email }
-        ];
-      }
-    }
+    const filter = {
+      read: { $ne: true },
+      ...buildNotificationScopeFilter(req.user)
+    };
 
     const result = await NotificationLog.updateMany(filter, {
       $set: { read: true, readAt: new Date() }
@@ -606,11 +670,13 @@ exports.markAllNotificationsRead = async (req, res) => {
 
 exports.getEmailStatus = async (req, res) => {
   try {
-    const [sent, failed, simulated, skipped] = await Promise.all([
-      NotificationLog.countDocuments({ deliveryStatus: 'sent' }),
-      NotificationLog.countDocuments({ deliveryStatus: 'failed' }),
-      NotificationLog.countDocuments({ deliveryStatus: 'simulated_test' }),
-      NotificationLog.countDocuments({ deliveryStatus: 'skipped_unverified' })
+    const deptFilter = !isAdmin(req.user) && isManager(req.user) ? { department: req.user.department } : {};
+    const [sent, failed, simulated, skipped, smtpInfo] = await Promise.all([
+      NotificationLog.countDocuments({ ...deptFilter, deliveryStatus: 'sent' }),
+      NotificationLog.countDocuments({ ...deptFilter, deliveryStatus: 'failed' }),
+      NotificationLog.countDocuments({ ...deptFilter, deliveryStatus: 'simulated_test' }),
+      NotificationLog.countDocuments({ ...deptFilter, deliveryStatus: 'skipped_unverified' }),
+      verifySmtpConfiguration()
     ]);
 
     res.json({
@@ -619,7 +685,8 @@ exports.getEmailStatus = async (req, res) => {
       failed,
       simulatedTest: simulated,
       skippedUnverified: skipped,
-      smtpConfigured: !!(process.env.EMAIL_USER && process.env.EMAIL_PASS)
+      smtpConfigured: smtpInfo.configured,
+      smtpMessage: smtpInfo.message
     });
   } catch (err) {
     res.status(500).json({ message: err.message });

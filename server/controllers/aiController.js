@@ -2,12 +2,13 @@ const aiAssistantService = require('../services/aiAssistantService');
 
 exports.analyze = async (req, res) => {
   try {
-    const { query, department, requireExternalProvider } = req.body;
+    const { query, department, requireExternalProvider, outputFormat } = req.body;
     const result = await aiAssistantService.analyzeWorkforceQuery({
       req,
       query,
       department,
-      requireExternalProvider: !!requireExternalProvider
+      requireExternalProvider: !!requireExternalProvider,
+      outputFormat: outputFormat || 'auto'
     });
     res.json(result);
   } catch (err) {
@@ -28,11 +29,12 @@ exports.getCapabilities = async (req, res) => {
       externalConfigured: providerStatus.externalConfigured,
       scope,
       supportedQueries: [
-        'Summarize workforce productivity and top performers',
-        'What is the current task completion and overdue rate?',
+        'Generate an executive dashboard report as an image',
+        'Summarize workforce productivity, top performers, and completion timing',
+        'What is the current task completion, overdue rate, and project progress?',
         'Show today attendance and 7-day trend',
-        'Summarize pending and approved leave requests',
-        'Compare department performance and workload distribution'
+        'Summarize leave and short permission requests',
+        'Compare department performance and document access requests'
       ]
     });
   } catch (err) {

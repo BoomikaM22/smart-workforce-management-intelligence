@@ -1,21 +1,52 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { getAllTasks, getTask, createTask, predictTaskDuration, getEmployees, recommendTaskAssignee } from '../services/api';
+import { useLocation } from 'react-router-dom';
+import toast from 'react-hot-toast';
+import {
+  getAllTasks,
+  getTask,
+  createTask,
+  updateTask,
+  submitTaskWork,
+  reviewTaskSubmission,
+  assignTaskSmart,
+  getTaskAssignmentHistory,
+  predictTaskDuration,
+  getEmployees,
+  recommendTaskAssignee
+} from '../services/api';
+import { getCurrentUser, isManagerOrAdminUser, isManagerUser } from '../utils/authRole';
 
 const TaskList = () => {
+  const location = useLocation();
+  const initialStatus = new URLSearchParams(location.search).get('status') || 'all';
+
   const [tasks, setTasks]                 = useState([]);
   const [totalCount, setTotalCount]       = useState(0);
   const [page, setPage]                   = useState(1);
   const [totalPages, setTotalPages]       = useState(1);
   const [loading, setLoading]             = useState(true);
   const [filter, setFilter]               = useState('all'); // 'all', 'computed', 'base'
+  const [statusFilter, setStatusFilter]   = useState(initialStatus);
+  const [priorityFilter, setPriorityFilter] = useState('all');
+  const [empFilter, setEmpFilter]         = useState('all');
   const [search, setSearch]               = useState('');
   const [selectedTaskId, setSelectedTaskId] = useState(null);
   const [taskDetail, setTaskDetail]       = useState(null);
+  const [assignmentHistory, setAssignmentHistory] = useState([]);
   const [detailLoading, setDetailLoading] = useState(false);
+
+  // Submission & Review inside Task Detail Modal
+  const [submitSummary, setSubmitSummary] = useState('');
+  const [submitArtifact, setSubmitArtifact] = useState('');
+  const [reviewNotes, setReviewNotes]     = useState('');
+  const [reassignEmpId, setReassignEmpId] = useState('');
+  const [actionBusy, setActionBusy]       = useState(false);
 
   // Phase 3: Create Task with Machine Learning Duration Inference
   const [createModalOpen, setCreateModalOpen]       = useState(false);
   const [newTitle, setNewTitle]                     = useState('');
+  const [newDescription, setNewDescription]         = useState('');
+  const [newDueDate, setNewDueDate]                 = useState('');
   const [newProject, setNewProject]                 = useState('P-PRODUCTION');
   const [newPlannedHours, setNewPlannedHours]       = useState('8');
   const [newPriority, setNewPriority]               = useState('medium');
@@ -34,8 +65,9 @@ const TaskList = () => {
   const [assignmentScore, setAssignmentScore]       = useState(null);
   const [assignmentReason, setAssignmentReason]     = useState('');
 
-  const currentUser = JSON.parse(localStorage.getItem('emp_user') || '{}');
-  const canCreateTask = !!currentUser.isAdmin || currentUser.role === 'Manager' || currentUser.role === 'Department Manager';
+  const currentUser = getCurrentUser();
+  const canCreateTask = isManagerOrAdminUser(currentUser);
+  const isManager = isManagerUser(currentUser);
 
   const fetchTasks = useCallback(async () => {
     setLoading(true);
@@ -44,6 +76,9 @@ const TaskList = () => {
         page,
         limit: 25,
         search,
+        status: statusFilter !== 'all' ? statusFilter : undefined,
+        priority: priorityFilter !== 'all' ? priorityFilter : undefined,
+        empId: empFilter !== 'all' ? empFilter : undefined,
         hasComputedMetrics: filter === 'computed' ? 'true' : filter === 'base' ? 'false' : undefined,
         paginate: 'true'
       };
@@ -64,7 +99,7 @@ const TaskList = () => {
     } finally {
       setLoading(false);
     }
-  }, [page, search, filter]);
+  }, [page, search, filter, statusFilter, priorityFilter, empFilter]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -72,6 +107,18 @@ const TaskList = () => {
     }, 250);
     return () => clearTimeout(timer);
   }, [fetchTasks]);
+
+  useEffect(() => {
+    if (canCreateTask && employeesList.length === 0) {
+      getEmployees({ limit: 100, isSynthetic: 'false' })
+        .then(res => {
+          const list = Array.isArray(res.data?.employees) ? res.data.employees : (Array.isArray(res.data) ? res.data : []);
+          setEmployeesList(list);
+          if (list.length > 0 && !newAssignedTo) setNewAssignedTo(list[0]._id);
+        })
+        .catch(() => {});
+    }
+  }, [canCreateTask, employeesList.length, newAssignedTo]);
 
   const handleFilterChange = (f) => {
     setFilter(f);
@@ -86,11 +133,21 @@ const TaskList = () => {
   const handleOpenTask = async (id) => {
     setSelectedTaskId(id);
     setDetailLoading(true);
+    setSubmitSummary('');
+    setSubmitArtifact('');
+    setReviewNotes('');
+    setAssignmentHistory([]);
     try {
-      const res = await getTask(id);
+      const [res, histRes] = await Promise.all([
+        getTask(id),
+        getTaskAssignmentHistory(id).catch(() => ({ data: { assignmentHistory: [] } }))
+      ]);
       setTaskDetail(res.data);
+      setReassignEmpId(res.data?.assignedTo?._id || '');
+      setAssignmentHistory(histRes.data?.assignmentHistory || []);
     } catch (err) {
-      console.error('Failed to fetch task details:', err);
+      toast.error(err.response?.data?.message || 'Failed to fetch task details.');
+      setSelectedTaskId(null);
     } finally {
       setDetailLoading(false);
     }
@@ -99,23 +156,74 @@ const TaskList = () => {
   const handleCloseTask = () => {
     setSelectedTaskId(null);
     setTaskDetail(null);
+    setAssignmentHistory([]);
   };
 
-  useEffect(() => {
-    if (createModalOpen && employeesList.length === 0) {
-      getEmployees({ limit: 100 })
-        .then(res => {
-          if (Array.isArray(res.data?.employees)) {
-            setEmployeesList(res.data.employees);
-            if (res.data.employees.length > 0) setNewAssignedTo(res.data.employees[0]._id);
-          } else if (Array.isArray(res.data)) {
-            setEmployeesList(res.data);
-            if (res.data.length > 0) setNewAssignedTo(res.data[0]._id);
-          }
-        })
-        .catch(err => console.warn('Failed to load employee list:', err.message));
+  const handleSubmitWork = async (e) => {
+    e.preventDefault();
+    if (!submitSummary.trim()) {
+      toast.error('Submission summary is required.');
+      return;
     }
-  }, [createModalOpen, employeesList.length]);
+    setActionBusy(true);
+    try {
+      await submitTaskWork(taskDetail._id, { summary: submitSummary.trim(), artifactUrl: submitArtifact.trim() });
+      toast.success('Work submitted for Manager review.');
+      await handleOpenTask(taskDetail._id);
+      fetchTasks();
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Submission failed.');
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleReviewSubmission = async (decision) => {
+    if (decision === 'reopened' && !reviewNotes.trim()) {
+      toast.error('Feedback notes are required when rejecting/reopening a task.');
+      return;
+    }
+    setActionBusy(true);
+    try {
+      await reviewTaskSubmission(taskDetail._id, { decision, reviewNotes: reviewNotes.trim() });
+      toast.success(decision === 'accepted' ? 'Task submission accepted!' : 'Task reopened with feedback.');
+      await handleOpenTask(taskDetail._id);
+      fetchTasks();
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Review failed.');
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleQuickStatusUpdate = async (newStatus) => {
+    setActionBusy(true);
+    try {
+      await updateTask(taskDetail._id, { status: newStatus });
+      toast.success(`Task status updated to ${newStatus}.`);
+      await handleOpenTask(taskDetail._id);
+      fetchTasks();
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Status update failed.');
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleReassignTask = async () => {
+    if (!reassignEmpId) return;
+    setActionBusy(true);
+    try {
+      await assignTaskSmart(taskDetail._id, { employeeId: reassignEmpId, mode: 'manager_override', reason: 'Manager reassignment' });
+      toast.success('Task reassigned.');
+      await handleOpenTask(taskDetail._id);
+      fetchTasks();
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Reassignment failed.');
+    } finally {
+      setActionBusy(false);
+    }
+  };
 
   const handlePredictDuration = async () => {
     if (!newPlannedHours || isNaN(newPlannedHours) || Number(newPlannedHours) <= 0) {
@@ -177,6 +285,8 @@ const TaskList = () => {
     try {
       await createTask({
         title: newTitle.trim(),
+        description: newDescription.trim(),
+        dueDate: newDueDate || undefined,
         project: newProject.trim(),
         plannedHours: Number(newPlannedHours) || 8,
         priority: newPriority,
@@ -190,6 +300,8 @@ const TaskList = () => {
 
       setCreateModalOpen(false);
       setNewTitle('');
+      setNewDescription('');
+      setNewDueDate('');
       setPredictedResult(null);
       setRecommendations([]);
       setAssignmentMode('manual');
@@ -209,10 +321,12 @@ const TaskList = () => {
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 24, flexWrap: 'wrap', gap: 16 }}>
         <div>
           <h1 style={{ fontFamily: 'var(--font-display)', fontSize: 24, fontWeight: 800, color: 'var(--text-primary)' }}>
-            Tasks & Project Catalog
+            {isManager ? `${currentUser.department || ''} Tasks & Approvals` : 'Tasks & Project Catalog'}
           </h1>
           <p style={{ color: 'var(--text-muted)', fontSize: 13, marginTop: 4 }}>
-            Comprehensive index of 717,470 tasks with planned vs. elapsed duration variance and computed overlay metrics
+            {isManager
+              ? `Department-scoped task assignment, tracking, and submission approval workflow (${totalCount.toLocaleString()} matching)`
+              : `Live task index (${totalCount.toLocaleString()} matching tasks) with status, priority, and ML variance metrics`}
           </p>
         </div>
 
@@ -280,18 +394,42 @@ const TaskList = () => {
 
       {/* ── Search & Filter Bar ── */}
       <div className="card" style={{ marginBottom: 16 }}>
-        <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
+        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', marginBottom: 12 }}>
           <input
             className="form-input"
-            placeholder="🔍 Search tasks by task UUID, project UUID or title..."
+            placeholder="🔍 Search tasks by title, UUID, or project..."
             value={search}
             onChange={handleSearchChange}
-            style={{ flex: 1, minWidth: 260 }}
+            style={{ flex: 1, minWidth: 220 }}
           />
+
+          <select
+            className="form-input"
+            value={priorityFilter}
+            onChange={(e) => { setPriorityFilter(e.target.value); setPage(1); }}
+            style={{ width: 'auto', minWidth: 130 }}
+          >
+            <option value="all">All Priorities</option>
+            <option value="high">High Priority</option>
+            <option value="medium">Medium Priority</option>
+            <option value="low">Low Priority</option>
+          </select>
+
+          {canCreateTask && (
+            <select
+              className="form-input"
+              value={empFilter}
+              onChange={(e) => { setEmpFilter(e.target.value); setPage(1); }}
+              style={{ width: 'auto', minWidth: 160 }}
+            >
+              <option value="all">All Assignees</option>
+              {employeesList.map(e => <option key={e._id} value={e._id}>{e.name}</option>)}
+            </select>
+          )}
 
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
             {[
-              { label: 'All Tasks', val: 'all' },
+              { label: 'All Metrics', val: 'all' },
               { label: 'Overlaid Duration', val: 'computed' },
               { label: 'Base Preserved', val: 'base' }
             ].map((f) => (
@@ -299,21 +437,52 @@ const TaskList = () => {
                 key={f.val}
                 onClick={() => handleFilterChange(f.val)}
                 style={{
-                  padding: '8px 14px',
+                  padding: '7px 12px',
                   borderRadius: 6,
                   fontSize: 12,
                   fontWeight: 600,
                   cursor: 'pointer',
                   background: filter === f.val ? 'var(--blue-500)' : 'var(--bg-elevated)',
                   color: filter === f.val ? '#ffffff' : 'var(--text-secondary)',
-                  border: filter === f.val ? 'none' : '1px solid var(--border)',
-                  transition: 'all 0.15s'
+                  border: filter === f.val ? 'none' : '1px solid var(--border)'
                 }}
               >
                 {f.label}
               </button>
             ))}
           </div>
+        </div>
+
+        {/* Workflow Status Filters */}
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+          {[
+            { label: 'All Tasks', val: 'all' },
+            { label: 'Assigned', val: 'assigned' },
+            { label: 'In Progress', val: 'in-progress' },
+            { label: 'Submitted', val: 'submitted' },
+            { label: 'Pending Approval', val: 'pending_approval' },
+            { label: 'Completed', val: 'completed' },
+            { label: 'Accepted', val: 'accepted' },
+            { label: 'Overdue', val: 'overdue' }
+          ].map(st => (
+            <button
+              key={st.val}
+              type="button"
+              onClick={() => { setStatusFilter(st.val); setPage(1); }}
+              style={{
+                padding: '6px 12px',
+                borderRadius: 9999,
+                fontSize: 11.5,
+                fontWeight: 600,
+                cursor: 'pointer',
+                border: statusFilter === st.val ? '1px solid var(--blue-500)' : '1px solid var(--border)',
+                background: statusFilter === st.val ? 'var(--blue-50)' : '#ffffff',
+                color: statusFilter === st.val ? 'var(--blue-600)' : 'var(--text-secondary)'
+              }}
+            >
+              {st.label}
+            </button>
+          ))}
         </div>
       </div>
 
@@ -545,10 +714,21 @@ const TaskList = () => {
                   </div>
 
                   {/* Associated Project Information */}
-                  <div style={{ background: 'var(--bg-elevated)', borderRadius: 8, padding: 14 }}>
+                  <div style={{ background: 'var(--bg-elevated)', borderRadius: 8, padding: 14, marginBottom: 16 }}>
                     <div style={{ fontWeight: 700, fontSize: 12, color: 'var(--text-primary)', marginBottom: 8 }}>
-                      Associated Project Context:
+                      Workflow &amp; Project Context:
                     </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 8, fontSize: 12, marginBottom: 8 }}>
+                      <div><span style={{ color: 'var(--text-muted)' }}>Status:</span> <strong>{taskDetail.status || 'pending'}</strong></div>
+                      <div><span style={{ color: 'var(--text-muted)' }}>Priority:</span> <strong style={{ textTransform: 'uppercase' }}>{taskDetail.priority || 'medium'}</strong></div>
+                      <div><span style={{ color: 'var(--text-muted)' }}>Assignee:</span> <strong>{taskDetail.assignedTo?.name || 'Unassigned'}</strong></div>
+                      <div><span style={{ color: 'var(--text-muted)' }}>Due Date:</span> <strong>{taskDetail.dueDate ? new Date(taskDetail.dueDate).toLocaleDateString() : 'Not set'}</strong></div>
+                    </div>
+                    {taskDetail.description && (
+                      <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginBottom: 8 }}>
+                        <strong>Description:</strong> {taskDetail.description}
+                      </div>
+                    )}
                     {taskDetail.project ? (
                       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 10, fontSize: 12 }}>
                         <div>
@@ -559,21 +739,109 @@ const TaskList = () => {
                           <span style={{ color: 'var(--text-muted)' }}>Project UUID:</span>{' '}
                           <span style={{ fontFamily: 'monospace' }}>{taskDetail.project.externalId}</span>
                         </div>
-                        <div>
-                          <span style={{ color: 'var(--text-muted)' }}>Planned Project Time:</span>{' '}
-                          <span style={{ fontFamily: 'monospace' }}>{taskDetail.project.plannedDuration || '—'}</span>
-                        </div>
-                        <div>
-                          <span style={{ color: 'var(--text-muted)' }}>Elapsed Project Time:</span>{' '}
-                          <span style={{ fontFamily: 'monospace' }}>{taskDetail.project.elapsedDuration || '—'}</span>
-                        </div>
                       </div>
                     ) : (
                       <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                        Linked Project UUID: {taskDetail.projectId || 'General Task Repository'}
+                        Linked Project: {taskDetail.projectId || 'General Task Repository'}
                       </div>
                     )}
                   </div>
+
+                  {/* Work Submissions & Manager Review Lifecycle */}
+                  {(taskDetail.workSubmissions || []).length > 0 && (
+                    <div style={{ background: '#fffbeb', border: '1px solid #fde68a', borderRadius: 8, padding: 14, marginBottom: 16 }}>
+                      <div style={{ fontWeight: 700, fontSize: 12.5, marginBottom: 8 }}>📝 Work Submissions ({taskDetail.workSubmissions.length})</div>
+                      {taskDetail.workSubmissions.map((sub, idx) => (
+                        <div key={sub._id || idx} style={{ padding: '8px 0', borderBottom: '1px solid #fef3c7', fontSize: 12 }}>
+                          <div><strong>Summary:</strong> {sub.summary}</div>
+                          {sub.artifactUrl && <div><strong>Artifact:</strong> <code>{sub.artifactUrl}</code></div>}
+                          <div style={{ color: '#64748b', marginTop: 2 }}>
+                            Review Status: <strong>{sub.reviewStatus}</strong> {sub.reviewNotes ? `· Feedback: "${sub.reviewNotes}"` : ''}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Manager Actions: Approve / Reject Submission, Status, Reassign */}
+                  {canCreateTask && taskDetail._id && (
+                    <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 8, padding: 14, marginBottom: 16 }}>
+                      <div style={{ fontWeight: 700, fontSize: 12.5, marginBottom: 10 }}>🛡️ Manager Controls &amp; Submission Review</div>
+                      {taskDetail.status === 'submitted' && (
+                        <div style={{ marginBottom: 12 }}>
+                          <textarea
+                            className="form-input"
+                            rows={2}
+                            placeholder="Review notes (required if rejecting/reopening)..."
+                            value={reviewNotes}
+                            onChange={(e) => setReviewNotes(e.target.value)}
+                            style={{ marginBottom: 8 }}
+                          />
+                          <div style={{ display: 'flex', gap: 8 }}>
+                            <button type="button" className="btn-primary" disabled={actionBusy} style={{ background: '#26966f' }} onClick={() => handleReviewSubmission('accepted')}>
+                              ✓ Approve Submission
+                            </button>
+                            <button type="button" className="btn-secondary" disabled={actionBusy} style={{ color: '#d65c5c' }} onClick={() => handleReviewSubmission('reopened')}>
+                              ↩ Reject &amp; Reopen
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                        <select className="form-input" value={reassignEmpId} onChange={(e) => setReassignEmpId(e.target.value)} style={{ width: 'auto', minWidth: 190, padding: '6px 10px', fontSize: 12 }}>
+                          <option value="">Select Assignee...</option>
+                          {employeesList.map(e => <option key={e._id} value={e._id}>{e.name}</option>)}
+                        </select>
+                        <button type="button" className="btn-secondary" disabled={actionBusy || !reassignEmpId} onClick={handleReassignTask} style={{ padding: '6px 12px', fontSize: 12 }}>
+                          Reassign
+                        </button>
+                        {taskDetail.status !== 'completed' && taskDetail.status !== 'accepted' && (
+                          <button type="button" className="btn-secondary" disabled={actionBusy} onClick={() => handleQuickStatusUpdate('in-progress')} style={{ padding: '6px 12px', fontSize: 12 }}>
+                            Mark In Progress
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Employee Work Submission Form */}
+                  {String(taskDetail.assignedTo?._id || taskDetail.assignedTo) === String(currentUser.id || currentUser._id) &&
+                    !['completed', 'accepted'].includes(taskDetail.status) && (
+                    <form onSubmit={handleSubmitWork} style={{ background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: 8, padding: 14, marginBottom: 16 }}>
+                      <div style={{ fontWeight: 700, fontSize: 12.5, marginBottom: 8 }}>📤 Submit Work for Manager Review</div>
+                      <input
+                        className="form-input"
+                        placeholder="Work summary *"
+                        value={submitSummary}
+                        onChange={(e) => setSubmitSummary(e.target.value)}
+                        style={{ marginBottom: 8 }}
+                        required
+                      />
+                      <input
+                        className="form-input"
+                        placeholder="Artifact / PR URL (optional)"
+                        value={submitArtifact}
+                        onChange={(e) => setSubmitArtifact(e.target.value)}
+                        style={{ marginBottom: 8 }}
+                      />
+                      <button type="submit" className="btn-primary" disabled={actionBusy} style={{ fontSize: 12 }}>
+                        Submit for Approval
+                      </button>
+                    </form>
+                  )}
+
+                  {/* Assignment History */}
+                  {assignmentHistory.length > 0 && (
+                    <div style={{ background: 'var(--bg-base)', border: '1px solid var(--border)', borderRadius: 8, padding: 12 }}>
+                      <div style={{ fontWeight: 700, fontSize: 12, marginBottom: 6 }}>Assignment Audit History ({assignmentHistory.length})</div>
+                      {assignmentHistory.slice(0, 5).map((h, i) => (
+                        <div key={i} style={{ fontSize: 11.5, padding: '4px 0', borderBottom: '1px solid var(--border)' }}>
+                          Assigned to <strong>{h.employeeName}</strong> by {h.assignedByName} ({h.mode}) — {h.timestamp ? new Date(h.timestamp).toLocaleString() : ''}
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -616,6 +884,31 @@ const TaskList = () => {
                     value={newTitle}
                     onChange={(e) => setNewTitle(e.target.value)}
                     required
+                  />
+                </div>
+
+                <div>
+                  <label style={{ display: 'block', fontSize: 12, fontWeight: 700, marginBottom: 4, color: 'var(--text-primary)' }}>
+                    Description
+                  </label>
+                  <textarea
+                    className="form-input"
+                    rows={2}
+                    placeholder="Deliverable details and acceptance criteria..."
+                    value={newDescription}
+                    onChange={(e) => setNewDescription(e.target.value)}
+                  />
+                </div>
+
+                <div>
+                  <label style={{ display: 'block', fontSize: 12, fontWeight: 700, marginBottom: 4, color: 'var(--text-primary)' }}>
+                    Due Date / Deadline
+                  </label>
+                  <input
+                    type="date"
+                    className="form-input"
+                    value={newDueDate}
+                    onChange={(e) => setNewDueDate(e.target.value)}
                   />
                 </div>
 

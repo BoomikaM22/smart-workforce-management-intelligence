@@ -1,5 +1,15 @@
 const Employee = require('../models/Employee');
 const AuditLog = require('../models/AuditLog');
+const Attendance = require('../models/Attendance');
+const Task = require('../models/Task');
+const Project = require('../models/Project');
+const Leave = require('../models/Leave');
+const LeaveLedger = require('../models/LeaveLedger');
+const LeavePolicy = require('../models/LeavePolicy');
+const NotificationLog = require('../models/NotificationLog');
+const WorkDocument = require('../models/WorkDocument');
+const DocumentAccessRequest = require('../models/DocumentAccessRequest');
+const { isAdmin, isManager } = require('../middleware/auth');
 const { logAuditEvent } = require('../utils/auditLogger');
 const {
   signAccessToken,
@@ -129,7 +139,9 @@ exports.login = async (req, res) => {
         name: emp.name,
         email: emp.email,
         role: emp.role,
+        designation: emp.designation,
         department: emp.department,
+        employeeIdCode: emp.employeeIdCode || emp.externalId,
         isAdmin: !!emp.isAdmin,
         mustChangePassword: !!emp.mustChangePassword,
         monitoringConsent: !!emp.monitoringConsent,
@@ -370,7 +382,11 @@ exports.register = async (req, res) => {
     if (adminCount > 0) {
       return res.status(403).json({ message: 'Public self-registration is disabled. Please contact your organization administrator.' });
     }
-    const emp = await Employee.create({ ...req.body, role: 'admin', isAdmin: true });
+    const { name, email, password, department, designation } = req.body || {};
+    if (!name || !email || typeof password !== 'string' || password.length < 8) {
+      return res.status(400).json({ message: 'Name, email, and a password of at least 8 characters are required.' });
+    }
+    const emp = await Employee.create({ name, email, password, department, designation, role: 'admin', isAdmin: true });
     res.status(201).json({
       token: signToken(emp._id),
       user: { id: emp._id, name: emp.name, email: emp.email, role: emp.role, isAdmin: emp.isAdmin },
@@ -383,16 +399,22 @@ exports.register = async (req, res) => {
 // ── Change Password / First-Login Reset (Section 6) ──────────────────────────
 exports.changePassword = async (req, res) => {
   try {
-    const { currentPassword, newPassword } = req.body;
-    if (!newPassword || newPassword.length < 6) {
-      return res.status(400).json({ message: 'New password must be at least 6 characters long.' });
+    const { currentPassword, newPassword } = req.body || {};
+    if (typeof newPassword !== 'string' || newPassword.length < 8) {
+      return res.status(400).json({ message: 'New password must be at least 8 characters long.' });
     }
 
     const emp = await Employee.findById(req.user._id);
     if (!emp) return res.status(404).json({ message: 'Employee not found.' });
 
-    // If account does not require first-login reset, verify current password
-    if (!emp.mustChangePassword && currentPassword) {
+    // Require currentPassword for all ordinary password changes; allow first-login forced reset when mustChangePassword is true
+    if (!emp.mustChangePassword) {
+      if (typeof currentPassword !== 'string' || !currentPassword) {
+        return res.status(400).json({ message: 'Current password is required.' });
+      }
+      const match = await emp.matchPassword(currentPassword);
+      if (!match) return res.status(401).json({ message: 'Incorrect current password.' });
+    } else if (typeof currentPassword === 'string' && currentPassword.length > 0) {
       const match = await emp.matchPassword(currentPassword);
       if (!match) return res.status(401).json({ message: 'Incorrect current password.' });
     }
@@ -451,25 +473,36 @@ exports.getAllEmployees = async (req, res) => {
     if (req.query.department && req.query.department !== 'all') {
       filter.department = req.query.department;
     }
+    if (req.query.designation && req.query.designation !== 'all') {
+      const escDesig = String(req.query.designation).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      filter.designation = { $regex: `^${escDesig}$`, $options: 'i' };
+    }
+    if (req.query.teamId && req.query.teamId !== 'all') {
+      filter.teamId = String(req.query.teamId).trim();
+    }
 
     // RBAC Department Scoping:
-    if (!req.user?.isAdmin) {
-      const isMgr = req.user?.role === 'Manager' || req.user?.role === 'Department Manager' || String(req.user?.role).toLowerCase() === 'manager';
-      if (isMgr) {
+    if (!isAdmin(req.user)) {
+      if (isManager(req.user)) {
         // Managers are strictly locked to their assigned department
         filter.department = req.user.department;
+      } else {
+        // Regular employees can only see themselves
+        filter._id = req.user._id;
       }
     }
     if (req.query.isSynthetic !== undefined) {
       filter.isSyntheticProfile = req.query.isSynthetic === 'true';
     }
     if (req.query.search) {
-      const q = req.query.search.trim();
+      const q = req.query.search.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       filter.$or = [
         { name: { $regex: q, $options: 'i' } },
         { email: { $regex: q, $options: 'i' } },
         { role: { $regex: q, $options: 'i' } },
+        { designation: { $regex: q, $options: 'i' } },
         { department: { $regex: q, $options: 'i' } },
+        { employeeIdCode: { $regex: q, $options: 'i' } },
         { externalId: { $regex: q, $options: 'i' } }
       ];
     }
@@ -480,7 +513,7 @@ exports.getAllEmployees = async (req, res) => {
 
     const [employees, total] = await Promise.all([
       Employee.find(filter)
-        .select('-password')
+        .select('-password -refreshTokens -activationTokenHash -passwordResetTokenHash')
         .sort(req.query.sort || '-createdAt')
         .skip(skip)
         .limit(limit)
@@ -489,11 +522,11 @@ exports.getAllEmployees = async (req, res) => {
     ]);
 
     // Role-based privacy protection: Mask sensitive fields if requester is not admin
-    const isAdmin = req.user?.isAdmin;
+    const requesterIsAdmin = isAdmin(req.user);
 
     const sanitized = employees.map(emp => {
       const copy = { ...emp };
-      if (!isAdmin) {
+      if (!requesterIsAdmin) {
         delete copy.salary;
         delete copy.phone;
       }
@@ -523,10 +556,10 @@ exports.getEmployee = async (req, res) => {
     let emp = null;
 
     if (mongoose.Types.ObjectId.isValid(id)) {
-      emp = await Employee.findById(id).select('-password').lean();
+      emp = await Employee.findById(id).select('-password -refreshTokens -activationTokenHash -passwordResetTokenHash').lean();
     }
     if (!emp) {
-      emp = await Employee.findOne({ externalId: id }).select('-password').lean();
+      emp = await Employee.findOne({ $or: [{ externalId: id }, { employeeIdCode: id }] }).select('-password -refreshTokens -activationTokenHash -passwordResetTokenHash').lean();
     }
 
     if (!emp) return res.status(404).json({ message: 'Employee not found.' });
@@ -606,7 +639,21 @@ exports.addEmployee = async (req, res) => {
 
 exports.updateEmployee = async (req, res) => {
   try {
-    const emp = await Employee.findByIdAndUpdate(req.params.id, req.body, { new: true, runValidators: true }).select('-password');
+    const {
+      password: _pw,
+      refreshTokens: _rt,
+      refreshTokenVersion: _rtv,
+      activationTokenHash: _ath,
+      activationTokenExpiresAt: _ate,
+      passwordResetTokenHash: _prh,
+      passwordResetExpiresAt: _pre,
+      ...safeUpdates
+    } = req.body || {};
+    const emp = await Employee.findByIdAndUpdate(
+      req.params.id,
+      safeUpdates,
+      { new: true, runValidators: true }
+    ).select('-password -refreshTokens -activationTokenHash -passwordResetTokenHash');
     if (!emp) return res.status(404).json({ message: 'Employee not found.' });
     res.json(emp);
   } catch (err) {
@@ -787,9 +834,23 @@ exports.getProductivity = async (req, res) => {
       emp = await Employee.findById(id);
     }
     if (!emp) {
-      emp = await Employee.findOne({ externalId: id });
+      emp = await Employee.findOne({ $or: [{ externalId: id }, { employeeIdCode: id }] });
     }
     if (!emp) return res.status(404).json({ message: 'Employee not found.' });
+
+    const admin = isAdmin(req.user);
+    const manager = isManager(req.user);
+    const isSelf = String(emp._id) === String(req.user._id);
+
+    if (!admin) {
+      if (manager) {
+        if (emp.department !== req.user.department && !isSelf) {
+          return res.status(403).json({ success: false, message: 'Forbidden: Managers can only view productivity within their own department.' });
+        }
+      } else if (!isSelf) {
+        return res.status(403).json({ success: false, message: 'Forbidden: Employees can only view their own productivity.' });
+      }
+    }
 
     const db = mongoose.connection.db;
     const details = await calculateProductivityMetrics(emp, db);
@@ -803,6 +864,145 @@ exports.getProductivity = async (req, res) => {
     });
   } catch (err) {
     res.status(500).json({ message: err.message });
+  }
+};
+
+exports.getMyDashboard = async (req, res) => {
+  try {
+    const empId = req.user._id;
+    const now = new Date();
+    const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const db = mongoose.connection.db;
+
+    const [
+      profileDoc,
+      reportingManager,
+      todayAttendance,
+      attendanceHistory,
+      taskStatusAgg,
+      assignedTasks,
+      assignedProjects,
+      taskProjectNames,
+      leaves,
+      leaveLedgers,
+      leavePolicies,
+      notifications,
+      documents,
+      docRequests,
+      productivity
+    ] = await Promise.all([
+      Employee.findById(empId).select('-password -refreshTokens -activationTokenHash -passwordResetTokenHash').lean(),
+      req.user.department
+        ? Employee.findOne({
+            department: req.user.department,
+            role: { $in: ['Manager', 'Department Manager', 'Team Lead'] },
+            _id: { $ne: empId }
+          }).select('name email role department employeeIdCode').lean()
+        : Promise.resolve(null),
+      Attendance.findOne({ employee: empId, attendanceDate: todayStr }).lean(),
+      Attendance.find({ employee: empId }).sort({ attendanceDate: -1 }).limit(10).lean(),
+      Task.aggregate([
+        { $match: { assignedTo: empId } },
+        { $group: { _id: '$status', count: { $sum: 1 } } }
+      ]),
+      Task.find({ assignedTo: empId })
+        .sort({ updatedAt: -1 })
+        .limit(12)
+        .select('title description project priority status dueDate completedAt plannedHours mlPredictedHours createdAt updatedAt')
+        .lean(),
+      Project.find({ $or: [{ members: empId }, { manager: empId }] })
+        .select('projectId name department status startDate endDate')
+        .limit(12)
+        .lean(),
+      Task.distinct('project', { assignedTo: empId, project: { $nin: [null, ''] } }),
+      Leave.find({ employee: empId }).sort({ createdAt: -1 }).limit(10).lean(),
+      LeaveLedger.find({ employee: empId }).sort({ createdAt: -1 }).limit(30).lean(),
+      LeavePolicy.find({ active: true }).select('name code annualEntitlement').lean(),
+      NotificationLog.find({ $or: [{ employee: empId }, { recipient: req.user.email }] })
+        .sort({ sentAt: -1 })
+        .limit(10)
+        .lean(),
+      WorkDocument.find({
+        $or: [
+          { uploadedBy: empId },
+          { allowedUsers: empId },
+          { visibility: 'organization' },
+          { visibility: 'department', department: req.user.department }
+        ]
+      })
+        .select('docId title department fileName visibility version createdAt')
+        .sort({ createdAt: -1 })
+        .limit(10)
+        .lean(),
+      DocumentAccessRequest.find({ requestedBy: empId })
+        .populate('document', 'docId title')
+        .sort({ createdAt: -1 })
+        .limit(10)
+        .lean(),
+      calculateProductivityMetrics(req.user, db)
+    ]);
+
+    const taskCounts = { total: 0, completed: 0, pending: 0, inProgress: 0, submitted: 0, overdue: 0 };
+    for (const row of taskStatusAgg) {
+      taskCounts.total += row.count;
+      if (row._id === 'completed' || row._id === 'accepted') taskCounts.completed += row.count;
+      else if (row._id === 'pending' || row._id === 'reopened') taskCounts.pending += row.count;
+      else if (row._id === 'in-progress') taskCounts.inProgress += row.count;
+      else if (row._id === 'submitted') taskCounts.submitted += row.count;
+      else if (row._id === 'overdue') taskCounts.overdue += row.count;
+    }
+
+    // Compute per-leaveType balance from LeavePolicy & LeaveLedger
+    const ledgerByType = {};
+    for (const entry of leaveLedgers) {
+      const k = entry.leaveType || 'General';
+      ledgerByType[k] = (ledgerByType[k] || 0) + (entry.amount || 0);
+    }
+    const leaveBalances = leavePolicies.map((pol) => ({
+      leaveType: pol.name,
+      code: pol.code,
+      annualEntitlement: pol.annualEntitlement,
+      availableDays: ledgerByType[pol.name] !== undefined ? ledgerByType[pol.name] : pol.annualEntitlement
+    }));
+
+    const projectSet = new Map();
+    for (const p of assignedProjects) {
+      projectSet.set(p.name, { name: p.name, status: p.status || 'active', department: p.department, projectId: p.projectId });
+    }
+    for (const name of taskProjectNames) {
+      if (!projectSet.has(name)) {
+        projectSet.set(name, { name, status: 'assigned_via_task', department: req.user.department, projectId: null });
+      }
+    }
+
+    res.json({
+      success: true,
+      profile: {
+        ...profileDoc,
+        reportingManager: reportingManager || null
+      },
+      attendance: {
+        today: todayAttendance || null,
+        history: attendanceHistory
+      },
+      tasks: {
+        counts: taskCounts,
+        items: assignedTasks
+      },
+      projects: Array.from(projectSet.values()),
+      leaves: {
+        balances: leaveBalances,
+        history: leaves
+      },
+      notifications,
+      documents: {
+        shared: documents,
+        accessRequests: docRequests
+      },
+      productivity
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
   }
 };
 

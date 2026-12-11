@@ -3,6 +3,7 @@ const Employee = require('../models/Employee');
 const Task = require('../models/Task');
 const Attendance = require('../models/Attendance');
 const Leave = require('../models/Leave');
+const PermissionRequest = require('../models/PermissionRequest');
 const LeavePolicy = require('../models/LeavePolicy');
 const WorkSchedule = require('../models/WorkSchedule');
 const { isAdmin, isManager } = require('../middleware/auth');
@@ -59,7 +60,9 @@ const setCache = (key, data) => {
 exports.getDashboardAnalytics = async (req, res) => {
   try {
     const deptScope = resolveDepartmentScope(req);
-    const cacheKey = `analytics_dashboard_${deptScope || 'ALL'}`;
+    const startDate = req.query?.startDate ? String(req.query.startDate) : null;
+    const endDate = req.query?.endDate ? String(req.query.endDate) : null;
+    const cacheKey = `analytics_dashboard_${deptScope || 'ALL'}_${startDate || ''}_${endDate || ''}`;
     const cached = getCached(cacheKey);
     if (cached) return res.json(cached);
 
@@ -68,6 +71,7 @@ exports.getDashboardAnalytics = async (req, res) => {
     const attBase = deptScope ? { department: deptScope } : {};
     const leaveBase = deptScope ? { department: deptScope } : {};
     const taskBase = deptScope ? { department: deptScope } : {};
+    const projBase = deptScope ? { department: deptScope } : {};
 
     // Parallel aggregate queries
     const [
@@ -77,6 +81,8 @@ exports.getDashboardAnalytics = async (req, res) => {
       breakHeadcount,
       verifiedStaffCount,
       totalTasksCount,
+      completedTasksCount,
+      activeTasksCount,
       totalProjectsCount,
       totalDeclarationsCount,
       totalAttendanceSessions,
@@ -89,8 +95,15 @@ exports.getDashboardAnalytics = async (req, res) => {
       db.collection('employees').countDocuments({ ...empBase, status: 'break' }),
       db.collection('employees').countDocuments({ ...empBase, isSyntheticAccount: false, isSyntheticProfile: false }),
       deptScope ? db.collection('tasks').countDocuments(taskBase) : db.collection('tasks').estimatedDocumentCount(),
-      db.collection('projects').estimatedDocumentCount(),
-      db.collection('activities').estimatedDocumentCount(),
+      db.collection('tasks').countDocuments({ ...taskBase, status: { $in: ['completed', 'accepted'] } }),
+      db.collection('tasks').countDocuments({ ...taskBase, status: { $in: ['pending', 'in-progress', 'submitted', 'reopened'] } }),
+      deptScope ? db.collection('projects').countDocuments(projBase) : db.collection('projects').estimatedDocumentCount(),
+      deptScope
+        ? (async () => {
+            const deptEmpIds = await db.collection('employees').distinct('_id', empBase);
+            return db.collection('activities').countDocuments({ employee: { $in: deptEmpIds } });
+          })()
+        : db.collection('activities').estimatedDocumentCount(),
       Attendance.countDocuments(attBase),
       Leave.countDocuments({ ...leaveBase, status: 'Approved' }),
       Leave.countDocuments({ ...leaveBase, status: 'Pending' })
@@ -136,16 +149,27 @@ exports.getDashboardAnalytics = async (req, res) => {
       };
     });
 
-    // Department Workload Breakdown
+    // Department Workload Breakdown (scoped to deptScope when Manager)
+    const deptDistMatch = { isSyntheticAccount: false, isSyntheticProfile: false };
+    if (deptScope) deptDistMatch.department = deptScope;
     const departmentDistribution = await db.collection('employees').aggregate([
-      { $match: { isSyntheticAccount: false, isSyntheticProfile: false } },
+      { $match: deptDistMatch },
       { $group: { _id: '$department', employeeCount: { $sum: 1 } } },
       { $sort: { employeeCount: -1 } }
     ]).toArray();
 
     // Work Hours Separation (Condition 4: Historical Gryzzly vs Live Platform)
     const livePlatformHours = Number((todayAttendances.reduce((acc, a) => acc + (a.totalWorkingMinutes || 0), 0) / 60).toFixed(1));
-    const historicalGryzzlyHours = 6886637.5; // Calculated from 4,446,669 declarations
+    let historicalGryzzlyHours = 0;
+    if (!deptScope) {
+      historicalGryzzlyHours = 6886637.5; // Organization-wide Gryzzly baseline
+    } else {
+      const histAgg = await db.collection('employees').aggregate([
+        { $match: { department: deptScope, isSyntheticProfile: true } },
+        { $group: { _id: null, hrs: { $sum: '$totalLoggedWorkHours' } } }
+      ]).toArray();
+      historicalGryzzlyHours = Number((histAgg[0]?.hrs || 0).toFixed(1));
+    }
 
     const payload = {
       success: true,
@@ -173,8 +197,8 @@ exports.getDashboardAnalytics = async (req, res) => {
       tasksAndProjects: {
         totalTasks: totalTasksCount,
         totalProjects: totalProjectsCount,
-        verifiedCompletedTasks: 18, // operational tasks completed
-        activeTasks: 42
+        verifiedCompletedTasks: completedTasksCount,
+        activeTasks: activeTasksCount
       },
       leaves: {
         approved: approvedLeavesCount,
@@ -550,10 +574,12 @@ exports.getWorkforceInsights = async (req, res) => {
     }
 
     // INSIGHT 2: Increasing Overdue Work Trends
-    const overdueTasks = await Task.find({
+    const overdueMatch = {
       dueDate: { $lt: now },
-      status: { $ne: 'completed' }
-    }).populate('assignedTo', 'name department');
+      status: { $nin: ['completed', 'accepted'] }
+    };
+    if (deptScope) overdueMatch.department = deptScope;
+    const overdueTasks = await Task.find(overdueMatch).populate('assignedTo', 'name department');
 
     insights.push({
       id: 'INSIGHT-OVERDUE-TREND',
@@ -574,10 +600,12 @@ exports.getWorkforceInsights = async (req, res) => {
     });
 
     // INSIGHT 3: Teams with High Leave Overlap
-    const upcomingLeaves = await Leave.find({
+    const leaveOverlapMatch = {
       status: 'Approved',
       endDate: { $gte: now }
-    }).populate('employee', 'name department');
+    };
+    if (deptScope) leaveOverlapMatch.department = deptScope;
+    const upcomingLeaves = await Leave.find(leaveOverlapMatch).populate('employee', 'name department');
 
     const overlapByDept = new Map();
     upcomingLeaves.forEach(l => {
@@ -631,10 +659,12 @@ exports.getWorkforceInsights = async (req, res) => {
     });
 
     // INSIGHT 5: Projects at Risk of Duration Overrun
-    const overrunProjects = await db.collection('projects').find({
+    const projOverrunMatch = {
       plannedSeconds: { $gt: 0 },
       $expr: { $gt: ['$elapsedSeconds', '$plannedSeconds'] }
-    }).limit(5).toArray();
+    };
+    if (deptScope) projOverrunMatch.department = deptScope;
+    const overrunProjects = await db.collection('projects').find(projOverrunMatch).limit(5).toArray();
 
     insights.push({
       id: 'INSIGHT-PROJECT-OVERRUN',
@@ -685,35 +715,33 @@ const sanitizeCSV = (val) => {
  */
 exports.exportReportCSV = async (req, res) => {
   try {
-    const { type = 'attendance', department, startDate, endDate } = req.query;
+    const deptScope = resolveDepartmentScope(req);
+    const { type = 'attendance', startDate, endDate } = req.query;
     const nowStr = new Date().toISOString();
+    const admOrHr = isAdmin(req.user) || req.user.role === 'HR';
+    const mgr = isManager(req.user);
 
     let csvContent = '';
     let filename = `empmonitor_${type}_${Date.now()}.csv`;
 
     if (type === 'attendance') {
       const filter = {};
-      if (department && department !== 'all') filter.department = department;
+      if (deptScope) filter.department = deptScope;
       if (startDate || endDate) {
         filter.attendanceDate = {};
         if (startDate) filter.attendanceDate.$gte = startDate;
         if (endDate) filter.attendanceDate.$lte = endDate;
       }
 
-      // Role scoping: regular staff see only own attendance, managers see their department
-      if (!req.user.isAdmin && req.user.role !== 'HR') {
-        if (req.user.role === 'Manager') {
-          filter.department = req.user.department;
-        } else {
-          filter.employee = req.user._id;
-        }
+      if (!admOrHr && !mgr) {
+        filter.employee = req.user._id;
       }
 
       const records = await Attendance.find(filter).sort({ attendanceDate: -1 });
 
       csvContent += `# EmpMonitor Verified Attendance Session Report\n`;
       csvContent += `# Generated: ${nowStr}\n`;
-      csvContent += `# Scope: Department=${department || 'All'}, Range=${startDate || 'Earliest'} to ${endDate || 'Latest'}\n`;
+      csvContent += `# Scope: Department=${deptScope || 'All'}, Range=${startDate || 'Earliest'} to ${endDate || 'Latest'}\n`;
       csvContent += `# Data Source: MongoDB attendances collection (Real Platform Sessions)\n`;
       csvContent += `RecordID,EmployeeName,Department,Date,CheckInTime,CheckOutTime,WorkingMinutes,BreakMinutes,LateArrivalMinutes,OvertimeMinutes,Status,CorrectionStatus\n`;
 
@@ -722,53 +750,72 @@ exports.exportReportCSV = async (req, res) => {
       });
     } else if (type === 'leaves') {
       const filter = {};
-      if (department && department !== 'all') filter.department = department;
+      if (deptScope) filter.department = deptScope;
       if (startDate || endDate) {
         filter.startDate = {};
         if (startDate) filter.startDate.$gte = new Date(startDate);
         if (endDate) filter.startDate.$lte = new Date(endDate);
       }
 
-      // Role scoping: regular staff see only own leaves, managers see their department
-      if (!req.user.isAdmin && req.user.role !== 'HR') {
-        if (req.user.role === 'Manager') {
-          filter.department = req.user.department;
-        } else {
-          filter.employee = req.user._id;
-        }
+      if (!admOrHr && !mgr) {
+        filter.employee = req.user._id;
       }
 
       const records = await Leave.find(filter).sort({ startDate: -1 });
 
       csvContent += `# EmpMonitor Corporate Leave Report\n`;
       csvContent += `# Generated: ${nowStr}\n`;
-      csvContent += `# Scope: Department=${department || 'All'}\n`;
+      csvContent += `# Scope: Department=${deptScope || 'All'}\n`;
       csvContent += `# Data Source: MongoDB leaves & leaveledgers collections\n`;
       csvContent += `LeaveID,EmployeeName,Department,LeaveType,StartDate,EndDate,WorkingDays,Reason,Status,ReviewedBy,ReviewedAt\n`;
 
       records.forEach(r => {
         csvContent += `${sanitizeCSV(r._id)},${sanitizeCSV(r.employeeName)},${sanitizeCSV(r.department)},${sanitizeCSV(r.leaveType)},${sanitizeCSV(r.startDate ? r.startDate.toISOString().split('T')[0] : '')},${sanitizeCSV(r.endDate ? r.endDate.toISOString().split('T')[0] : '')},${r.days || 0},${sanitizeCSV(r.reason)},${sanitizeCSV(r.status)},${sanitizeCSV(r.reviewedBy)},${sanitizeCSV(r.reviewedAt ? r.reviewedAt.toISOString() : '')}\n`;
       });
+    } else if (type === 'tasks') {
+      const filter = {};
+      if (deptScope) filter.department = deptScope;
+      if (startDate || endDate) {
+        filter.createdAt = {};
+        if (startDate) filter.createdAt.$gte = new Date(startDate);
+        if (endDate) filter.createdAt.$lte = new Date(endDate);
+      }
+      if (!admOrHr && !mgr) filter.assignedTo = req.user._id;
+      const tasks = await Task.find(filter).populate('assignedTo', 'name email').sort({ createdAt: -1 }).limit(1000).lean();
+      csvContent += `# EmpMonitor Task Completion Report\n# Generated: ${nowStr}\n# Scope: Department=${deptScope || 'All'}\n`;
+      csvContent += `TaskID,Title,Project,Assignee,Department,Priority,Status,PlannedHours,DueDate,CompletedAt\n`;
+      tasks.forEach(t => {
+        csvContent += `${sanitizeCSV(t._id)},${sanitizeCSV(t.title)},${sanitizeCSV(t.project || t.projectId || '')},${sanitizeCSV(t.assignedTo?.name || 'Unassigned')},${sanitizeCSV(t.department || '')},${sanitizeCSV(t.priority || 'medium')},${sanitizeCSV(t.status)},${t.plannedHours || 0},${sanitizeCSV(t.dueDate ? new Date(t.dueDate).toISOString().split('T')[0] : '')},${sanitizeCSV(t.completedAt ? new Date(t.completedAt).toISOString() : '')}\n`;
+      });
+    } else if (type === 'projects') {
+      const Project = require('../models/Project');
+      const filter = deptScope ? { department: deptScope } : {};
+      const projects = await Project.find(filter).sort({ updatedAt: -1 }).limit(500).lean();
+      csvContent += `# EmpMonitor Project Progress Report\n# Generated: ${nowStr}\n# Scope: Department=${deptScope || 'All'}\n`;
+      csvContent += `ProjectID,Name,Department,Status,StartDate,DueDate\n`;
+      projects.forEach(p => {
+        csvContent += `${sanitizeCSV(p._id)},${sanitizeCSV(p.name)},${sanitizeCSV(p.department)},${sanitizeCSV(p.status)},${sanitizeCSV(p.startDate ? new Date(p.startDate).toISOString().split('T')[0] : '')},${sanitizeCSV(p.dueDate ? new Date(p.dueDate).toISOString().split('T')[0] : '')}\n`;
+      });
     } else {
-      // Default Department Summary CSV
-      if (!req.user.isAdmin && req.user.role !== 'HR' && req.user.role !== 'Manager') {
+      // Default Department Summary / Productivity / Workload CSV
+      if (!admOrHr && !mgr) {
         return res.status(403).json({ success: false, message: 'Unauthorized. Workforce summaries are restricted to managers, HR, and administrators.' });
       }
 
       const db = mongoose.connection.db;
       const empFilter = { isSyntheticAccount: false, isSyntheticProfile: false };
-      if (req.user.role === 'Manager' && !req.user.isAdmin) {
-        empFilter.department = req.user.department;
+      if (deptScope) {
+        empFilter.department = deptScope;
       }
 
       const emps = await db.collection('employees').find(empFilter).toArray();
 
-      csvContent += `# EmpMonitor Operational Workforce Summary\n`;
+      csvContent += `# EmpMonitor Operational Workforce Summary (${type})\n`;
       csvContent += `# Generated: ${nowStr}\n`;
-      csvContent += `EmployeeID,Name,Email,Department,Role,Status,TotalLoginHours,ProductivityScore\n`;
+      csvContent += `EmployeeID,EmployeeCode,Name,Email,Department,Role,Status,TasksAssigned,TasksDone,TotalLoginHours,ProductivityScore\n`;
 
       emps.forEach(e => {
-        csvContent += `${sanitizeCSV(e._id)},${sanitizeCSV(e.name)},${sanitizeCSV(e.email)},${sanitizeCSV(e.department)},${sanitizeCSV(e.role)},${sanitizeCSV(e.status || 'inactive')},${e.totalLoginHours || 0},${e.productivityScore || 0}\n`;
+        csvContent += `${sanitizeCSV(e._id)},${sanitizeCSV(e.employeeIdCode || e.externalId || '')},${sanitizeCSV(e.name)},${sanitizeCSV(e.email)},${sanitizeCSV(e.department)},${sanitizeCSV(e.role)},${sanitizeCSV(e.status || 'inactive')},${e.tasksAssigned || 0},${e.tasksDone || 0},${e.totalLoginHours || 0},${e.productivityScore || 0}\n`;
       });
     }
 
@@ -849,13 +896,17 @@ exports.getAdminOverview = async (req, res) => {
 
     const [
       empStatusAgg,
+      opEmpAgg,
       taskStatsAgg,
+      opTaskDocs,
       todayAttAgg,
       attTrendAgg,
       deptAgg,
+      opDeptAgg,
       workloadAgg,
       leaveStatusAgg,
       leaveTypeAgg,
+      permStatusAgg,
       recentNotifications,
       unreadNotificationsCount,
       recentAuditLogs
@@ -873,14 +924,31 @@ exports.getAdminOverview = async (req, res) => {
           }
         }
       ]),
+      Employee.aggregate([
+        {
+          $match: {
+            isSyntheticAccount: false,
+            isSyntheticProfile: false,
+            status: { $nin: ['disabled', 'terminated'] }
+          }
+        },
+        {
+          $group: {
+            _id: null,
+            count: { $sum: 1 },
+            avgProductivity: { $avg: '$productivityScore' }
+          }
+        }
+      ]),
       Task.aggregate([
         {
           $group: {
             _id: null,
             total: { $sum: 1 },
-            completed: { $sum: { $cond: [{ $eq: ['$status', 'completed'] }, 1, 0] } },
+            completed: { $sum: { $cond: [{ $in: ['$status', ['completed', 'accepted']] }, 1, 0] } },
             pending: { $sum: { $cond: [{ $eq: ['$status', 'pending'] }, 1, 0] } },
             inProgress: { $sum: { $cond: [{ $eq: ['$status', 'in-progress'] }, 1, 0] } },
+            submitted: { $sum: { $cond: [{ $eq: ['$status', 'submitted'] }, 1, 0] } },
             overdue: { $sum: { $cond: [{ $eq: ['$status', 'overdue'] }, 1, 0] } },
             highPriority: { $sum: { $cond: [{ $eq: ['$priority', 'high'] }, 1, 0] } },
             mediumPriority: { $sum: { $cond: [{ $eq: ['$priority', 'medium'] }, 1, 0] } },
@@ -888,6 +956,10 @@ exports.getAdminOverview = async (req, res) => {
           }
         }
       ]),
+      Task.find({
+        sourceDataset: { $ne: 'GRYZZLY_28114247' },
+        status: { $ne: 'open' }
+      }).select('status priority createdAt completedAt updatedAt dueDate plannedHours').lean(),
       Attendance.aggregate([
         { $match: { attendanceDate: todayStr } },
         {
@@ -926,6 +998,26 @@ exports.getAdminOverview = async (req, res) => {
         { $sort: { headcount: -1 } },
         { $limit: 12 }
       ]),
+      Employee.aggregate([
+        {
+          $match: {
+            isSyntheticAccount: false,
+            isSyntheticProfile: false,
+            status: { $nin: ['disabled', 'terminated'] }
+          }
+        },
+        {
+          $group: {
+            _id: '$department',
+            headcount: { $sum: 1 },
+            activeCount: { $sum: { $cond: [{ $eq: ['$status', 'active'] }, 1, 0] } },
+            avgProductivity: { $avg: '$productivityScore' },
+            tasksDone: { $sum: '$tasksDone' },
+            tasksAssigned: { $sum: '$tasksAssigned' }
+          }
+        },
+        { $sort: { avgProductivity: -1 } }
+      ]),
       Task.aggregate([
         { $match: { status: { $in: ['pending', 'in-progress', 'overdue'] }, assignedTo: { $ne: null } } },
         { $group: { _id: '$assignedTo', activeTasks: { $sum: 1 } } },
@@ -944,6 +1036,9 @@ exports.getAdminOverview = async (req, res) => {
       Leave.aggregate([
         { $group: { _id: '$leaveType', count: { $sum: 1 } } }
       ]),
+      PermissionRequest.aggregate([
+        { $group: { _id: '$status', count: { $sum: 1 } } }
+      ]),
       NotificationLog.find()
         .sort({ createdAt: -1 })
         .limit(8)
@@ -958,8 +1053,34 @@ exports.getAdminOverview = async (req, res) => {
     ]);
 
     const wf = empStatusAgg[0] || { total: 0, active: 0, inactive: 0, onBreak: 0, disabled: 0, avgProductivity: 0 };
-    const ts = taskStatsAgg[0] || { total: 0, completed: 0, pending: 0, inProgress: 0, overdue: 0, highPriority: 0, mediumPriority: 0, lowPriority: 0 };
+    const opWf = opEmpAgg[0] || { count: 0, avgProductivity: 0 };
+    const ts = taskStatsAgg[0] || { total: 0, completed: 0, pending: 0, inProgress: 0, submitted: 0, overdue: 0, highPriority: 0, mediumPriority: 0, lowPriority: 0 };
     const attToday = todayAttAgg[0] || { present: 0, late: 0, totalMinutes: 0 };
+
+    // Operational task metrics & completion timing
+    const opTotalTasks = opTaskDocs.length;
+    const opCompletedDocs = opTaskDocs.filter(t => ['completed', 'accepted'].includes(t.status));
+    const opCompletedCount = opCompletedDocs.length;
+    let opTurnaroundSum = 0;
+    let opTurnaroundCount = 0;
+    let opOnTimeCount = 0;
+    for (const t of opCompletedDocs) {
+      const doneMs = t.completedAt ? new Date(t.completedAt).getTime() : new Date(t.updatedAt).getTime();
+      const startMs = t.createdAt ? new Date(t.createdAt).getTime() : doneMs;
+      const hrs = Math.max(0.5, Number(((doneMs - startMs) / 3600000).toFixed(1)));
+      if (Number.isFinite(hrs)) {
+        opTurnaroundSum += hrs;
+        opTurnaroundCount += 1;
+      }
+      if (!t.dueDate || doneMs <= new Date(t.dueDate).getTime()) {
+        opOnTimeCount += 1;
+      }
+    }
+    const avgCompletionHours = opTurnaroundCount > 0 ? Number((opTurnaroundSum / opTurnaroundCount).toFixed(1)) : 0;
+    const onTimeDeliveryPct = opTurnaroundCount > 0 ? Number(((opOnTimeCount / opTurnaroundCount) * 100).toFixed(1)) : 0;
+    const liveAvgProductivity = opWf.count > 0
+      ? Number((opWf.avgProductivity || 0).toFixed(1))
+      : Number((wf.avgProductivity || 0).toFixed(1));
 
     const attMap = new Map(attTrendAgg.map(r => [r._id, r]));
     const attendanceTrend = recent7Days.map(d => {
@@ -972,7 +1093,7 @@ exports.getAdminOverview = async (req, res) => {
       };
     });
 
-    const departments = deptAgg.map(d => ({
+    const formatDeptRow = (d) => ({
       department: d._id || 'Unassigned',
       headcount: d.headcount,
       activeCount: d.activeCount,
@@ -980,7 +1101,12 @@ exports.getAdminOverview = async (req, res) => {
       tasksDone: d.tasksDone || 0,
       tasksAssigned: d.tasksAssigned || 0,
       completionRatePct: d.tasksAssigned > 0 ? Number(((d.tasksDone / d.tasksAssigned) * 100).toFixed(1)) : 0
-    }));
+    });
+
+    const opDepartments = opDeptAgg.map(formatDeptRow);
+    const opDeptNames = new Set(opDepartments.map(d => d.department));
+    const extraDepts = deptAgg.map(formatDeptRow).filter(d => !opDeptNames.has(d.department));
+    const departments = [...opDepartments, ...extraDepts].slice(0, 12);
 
     const bucketLabels = { 1: '1–2 Active Tasks', 3: '3–4 Active Tasks', 5: '5+ Tasks (High Load)', '5+ Tasks (High)': '5+ Tasks (High Load)' };
     const workloadDistribution = workloadAgg.map(b => ({
@@ -993,26 +1119,34 @@ exports.getAdminOverview = async (req, res) => {
       if (row._id) leaveSummary[row._id] = row.count;
     }
 
+    const permSummary = { Pending: 0, Approved: 0, Rejected: 0, Cancelled: 0 };
+    for (const row of permStatusAgg) {
+      if (row._id) permSummary[row._id] = row.count;
+    }
+
     const leaveByType = leaveTypeAgg.map(r => ({
       type: r._id || 'Other',
       count: r.count
     }));
 
-    const completionRatePct = ts.total > 0 ? Number(((ts.completed / ts.total) * 100).toFixed(1)) : 0;
+    const completionRatePct = opTotalTasks > 0
+      ? Number(((opCompletedCount / opTotalTasks) * 100).toFixed(1))
+      : (ts.total > 0 ? Number(((ts.completed / ts.total) * 100).toFixed(1)) : 0);
 
     // Grounded AI-derived operational insights strictly from live data
     const aiInsights = [];
     if (wf.total > 0) {
       const activePct = ((wf.active / wf.total) * 100).toFixed(1);
-      aiInsights.push(`Workforce availability: ${wf.active.toLocaleString()} of ${wf.total.toLocaleString()} employees (${activePct}%) are currently active; average productivity is ${Number((wf.avgProductivity || 0).toFixed(1))}/100.`);
+      aiInsights.push(`Workforce availability: ${wf.active.toLocaleString()} of ${wf.total.toLocaleString()} employees (${activePct}%) are currently active; operational staff average productivity is ${liveAvgProductivity}/100.`);
+    }
+    if (opTotalTasks > 0) {
+      aiInsights.push(`Live task execution: ${opCompletedCount} of ${opTotalTasks} operational tasks completed (${completionRatePct}%), averaging ${avgCompletionHours}h turnaround (${onTimeDeliveryPct}% on-time).`);
     }
     if (ts.overdue > 0) {
       aiInsights.push(`Task risk alert: ${ts.overdue.toLocaleString()} overdue task(s) and ${ts.highPriority.toLocaleString()} high-priority task(s) require attention.`);
-    } else if (ts.total > 0) {
-      aiInsights.push(`Task health: ${completionRatePct}% overall completion rate across ${ts.total.toLocaleString()} tracked tasks.`);
     }
-    if (leaveSummary.Pending > 0) {
-      aiInsights.push(`Leave queue: ${leaveSummary.Pending} pending leave request(s) awaiting manager/admin review.`);
+    if (leaveSummary.Pending > 0 || permSummary.Pending > 0) {
+      aiInsights.push(`Leave & permission queue: ${leaveSummary.Pending} pending leave(s) and ${permSummary.Pending} pending permission request(s) awaiting review.`);
     }
     if (departments.length > 0) {
       const topDept = departments.slice().sort((a, b) => b.avgProductivity - a.avgProductivity)[0];
@@ -1030,7 +1164,8 @@ exports.getAdminOverview = async (req, res) => {
         inactiveEmployees: wf.inactive,
         breakEmployees: wf.onBreak,
         disabledEmployees: wf.disabled,
-        avgProductivityScore: Number((wf.avgProductivity || 0).toFixed(1))
+        operationalStaffCount: opWf.count,
+        avgProductivityScore: liveAvgProductivity
       },
       attendance: {
         todayPresent: attToday.present,
@@ -1040,11 +1175,15 @@ exports.getAdminOverview = async (req, res) => {
       },
       tasks: {
         totalTasks: ts.total,
-        completedTasks: ts.completed,
+        operationalTotalTasks: opTotalTasks,
+        completedTasks: opCompletedCount,
         pendingTasks: ts.pending,
         inProgressTasks: ts.inProgress,
+        submittedTasks: ts.submitted,
         overdueTasks: ts.overdue,
         completionRatePct,
+        avgCompletionHours,
+        onTimeDeliveryPct,
         priorityBreakdown: [
           { name: 'High', value: ts.highPriority },
           { name: 'Medium', value: ts.mediumPriority },
@@ -1055,6 +1194,7 @@ exports.getAdminOverview = async (req, res) => {
       workloadDistribution,
       leaves: {
         ...leaveSummary,
+        permissions: permSummary,
         byType: leaveByType
       },
       aiInsights: {

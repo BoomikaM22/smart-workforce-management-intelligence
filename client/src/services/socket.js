@@ -1,6 +1,15 @@
 import { io } from 'socket.io-client';
 
-const SOCKET_URL = process.env.REACT_APP_SOCKET_URL || 'http://localhost:5001';
+const deriveSocketUrl = () => {
+  if (process.env.REACT_APP_SOCKET_URL) return process.env.REACT_APP_SOCKET_URL;
+  const apiUrl = process.env.REACT_APP_API_URL;
+  if (apiUrl && /^https?:\/\//i.test(apiUrl)) {
+    return apiUrl.replace(/\/api\/?$/, '');
+  }
+  return 'http://localhost:5001';
+};
+
+const SOCKET_URL = deriveSocketUrl();
 
 let socket = null;
 

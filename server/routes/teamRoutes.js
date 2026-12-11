@@ -1,9 +1,9 @@
 const express = require('express');
 const router  = express.Router();
-const { protect } = require('../middleware/auth');
+const { protect, adminOnly } = require('../middleware/auth');
 const { getAllTeams, getTeamDetails } = require('../controllers/teamController');
 
-router.get('/',    protect, getAllTeams);
-router.get('/:id', protect, getTeamDetails);
+router.get('/',    protect, adminOnly, getAllTeams);
+router.get('/:id', protect, adminOnly, getTeamDetails);
 
 module.exports = router;

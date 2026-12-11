@@ -309,7 +309,7 @@ async function run() {
     }
     if (createdIds.tasks.length) await Task.deleteMany({ _id: { $in: createdIds.tasks } });
     if (createdIds.employees.length) {
-      await AuditLog.deleteMany({ actor: { $in: createdIds.employees } });
+      await mongoose.connection.db.collection('auditlogs').deleteMany({ actor: { $in: createdIds.employees } });
       await Employee.deleteMany({ _id: { $in: createdIds.employees } });
     }
 

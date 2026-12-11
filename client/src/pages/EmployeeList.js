@@ -1,19 +1,30 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { getEmployees, getEmployee } from '../services/api';
+import { useNavigate } from 'react-router-dom';
+import { getEmployees, getEmployee, getManagerEmployeeProfile } from '../services/api';
+import { isManagerUser, isManagerOrAdminUser, getCurrentUser } from '../utils/authRole';
 
 const AVATARS = ['#2563eb', '#1d4ed8', '#0f766e', '#0369a1', '#4338ca', '#6d28d9'];
 const scoreColor = (n) => (n >= 80 ? 'var(--green)' : n >= 50 ? 'var(--yellow)' : 'var(--red)');
 
 const EmployeeList = () => {
+  const navigate = useNavigate();
+  const currentUser = getCurrentUser();
+  const isManager = isManagerUser(currentUser);
+  const isMgrOrAdmin = isManagerOrAdminUser(currentUser);
+
   const [employees, setEmployees]     = useState([]);
   const [totalCount, setTotalCount]   = useState(0);
   const [page, setPage]               = useState(1);
   const [totalPages, setTotalPages]   = useState(1);
   const [loading, setLoading]         = useState(true);
   const [search, setSearch]           = useState('');
-  const [filter, setFilter]           = useState('all');
+  const [filter, setFilter]           = useState(isManager ? 'verified' : 'all');
+  const [designationFilter, setDesignationFilter] = useState('all');
+  const [teamFilter, setTeamFilter]   = useState('');
   const [selectedEmpId, setSelectedEmpId] = useState(null);
   const [empDetail, setEmpDetail]     = useState(null);
+  const [mgrProfile, setMgrProfile]   = useState(null);
+  const [profileTab, setProfileTab]   = useState('overview');
   const [detailLoading, setDetailLoading] = useState(false);
 
   const fetchEmployees = useCallback(async () => {
@@ -25,6 +36,8 @@ const EmployeeList = () => {
         search,
         status: filter === 'all' || filter === 'verified' ? undefined : filter,
         isSynthetic: filter === 'verified' ? 'false' : undefined,
+        designation: designationFilter !== 'all' ? designationFilter : undefined,
+        teamId: teamFilter.trim() || undefined,
         paginate: 'true'
       };
 
@@ -44,7 +57,7 @@ const EmployeeList = () => {
     } finally {
       setLoading(false);
     }
-  }, [page, search, filter]);
+  }, [page, search, filter, designationFilter, teamFilter]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -63,12 +76,21 @@ const EmployeeList = () => {
     setPage(1);
   };
 
-  const handleOpenProfile = async (id) => {
-    setSelectedEmpId(id);
+  const handleOpenProfile = async (emp) => {
+    const lookupId = emp._id || emp.externalId;
+    setSelectedEmpId(lookupId);
+    setProfileTab('overview');
     setDetailLoading(true);
+    setMgrProfile(null);
     try {
-      const res = await getEmployee(id);
-      setEmpDetail(res.data);
+      const [basicRes, fullRes] = await Promise.all([
+        getEmployee(lookupId),
+        isMgrOrAdmin && emp._id ? getManagerEmployeeProfile(emp._id).catch(() => ({ data: null })) : Promise.resolve({ data: null })
+      ]);
+      setEmpDetail(basicRes.data);
+      if (fullRes?.data?.success) {
+        setMgrProfile(fullRes.data.profile);
+      }
     } catch (err) {
       console.error('Error fetching employee details:', err);
     } finally {
@@ -79,7 +101,10 @@ const EmployeeList = () => {
   const handleCloseProfile = () => {
     setSelectedEmpId(null);
     setEmpDetail(null);
+    setMgrProfile(null);
   };
+
+  const designations = Array.from(new Set(employees.map(e => e.designation || e.role).filter(Boolean))).sort();
 
   return (
     <div>
@@ -88,7 +113,7 @@ const EmployeeList = () => {
         <div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <h1 style={{ fontFamily: 'var(--font-display)', fontSize: 24, fontWeight: 800, color: 'var(--text-primary)' }}>
-              Workforce Directory & Contributor Profiles
+              {isManager ? `${currentUser.department || ''} Team Directory` : 'Workforce Directory & Contributor Profiles'}
             </h1>
             <span style={{
               display: 'inline-flex',
@@ -103,11 +128,13 @@ const EmployeeList = () => {
               color: '#1d4ed8',
               border: '1px solid #bfdbfe'
             }}>
-              🏢 PRODUCTION DIRECTORY
+              🏢 {isManager ? `${currentUser.department || 'DEPARTMENT'} SCOPE` : 'PRODUCTION DIRECTORY'}
             </span>
           </div>
           <p style={{ color: 'var(--text-muted)', fontSize: 13, marginTop: 4 }}>
-            Comprehensive directory of 20,561 workforce accounts: 20,556 privacy-protected Gryzzly contributors and 5 core enterprise staff
+            {isManager
+              ? `Department-isolated directory of ${totalCount.toLocaleString()} employee record(s) in ${currentUser.department || 'your department'}`
+              : `Live MongoDB directory showing ${totalCount.toLocaleString()} matching workforce profile(s)`}
           </p>
         </div>
       </div>
@@ -116,58 +143,78 @@ const EmployeeList = () => {
       <div className="grid-3" style={{ marginBottom: 20 }}>
         <div className="card">
           <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
-            Total Workforce Accounts
+            Matching Profiles
           </div>
           <div style={{ fontFamily: 'var(--font-display)', fontSize: 26, fontWeight: 800, color: '#2563eb', marginTop: 4 }}>
             {totalCount.toLocaleString()}
           </div>
           <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>
-            Indexed across MongoDB database
+            {isManager ? `Authorized in ${currentUser.department}` : 'Indexed across MongoDB database'}
           </div>
         </div>
 
         <div className="card">
           <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
-            Core Verified Staff
+            Active on Page
           </div>
           <div style={{ fontFamily: 'var(--font-display)', fontSize: 26, fontWeight: 800, color: '#059669', marginTop: 4 }}>
-            5 Staff Members
+            {employees.filter(e => e.status === 'active').length} Active
           </div>
           <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>
-            Admin, Engineering & Full-stack accounts
+            Live status from current page
           </div>
         </div>
 
         <div className="card">
           <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
-            Gryzzly Dataset Contributors
+            Verified Core Staff (Page)
           </div>
           <div style={{ fontFamily: 'var(--font-display)', fontSize: 26, fontWeight: 800, color: '#7c3aed', marginTop: 4 }}>
-            20,556 Profiles
+            {employees.filter(e => !e.isSyntheticProfile).length} Staff
           </div>
           <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>
-            Protected by research pseudonymization
+            Operational employee accounts
           </div>
         </div>
       </div>
 
       {/* ── Search & Filter Controls ── */}
       <div className="card" style={{ marginBottom: 16 }}>
-        <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
+        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
           <input
             className="form-input"
-            placeholder="🔍 Search by name, role, department or user UUID..."
+            placeholder="🔍 Search by name, employee ID, or email..."
             value={search}
             onChange={handleSearchChange}
-            style={{ flex: 1, minWidth: 260 }}
+            style={{ flex: 1, minWidth: 240 }}
+          />
+
+          <select
+            className="form-input"
+            value={designationFilter}
+            onChange={(e) => { setDesignationFilter(e.target.value); setPage(1); }}
+            style={{ width: 'auto', minWidth: 160 }}
+            aria-label="Filter by designation"
+          >
+            <option value="all">All Designations</option>
+            {designations.map(d => <option key={d} value={d}>{d}</option>)}
+          </select>
+
+          <input
+            className="form-input"
+            placeholder="Team ID..."
+            value={teamFilter}
+            onChange={(e) => { setTeamFilter(e.target.value); setPage(1); }}
+            style={{ width: 130 }}
+            aria-label="Filter by team ID"
           />
 
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
             {[
               { label: 'All Accounts', val: 'all' },
               { label: 'Verified Staff', val: 'verified' },
-              { label: 'Active Status', val: 'active' },
-              { label: 'Inactive / Departed', val: 'inactive' }
+              { label: 'Active', val: 'active' },
+              { label: 'Inactive', val: 'inactive' }
             ].map((f) => (
               <button
                 key={f.val}
@@ -300,7 +347,7 @@ const EmployeeList = () => {
                       <td>
                         <button
                           className="btn-secondary"
-                          onClick={() => handleOpenProfile(emp.externalId || emp._id)}
+                          onClick={() => handleOpenProfile(emp)}
                           style={{ padding: '4px 10px', fontSize: 11 }}
                         >
                           View Profile
@@ -486,6 +533,120 @@ const EmployeeList = () => {
                       </span>
                     </div>
                   </div>
+
+                  {/* ── Manager 8-Section Profile Tabs ── */}
+                  {mgrProfile && (
+                    <div style={{ marginBottom: 18 }}>
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', borderBottom: '1px solid var(--border)', marginBottom: 12 }}>
+                        {[
+                          { k: 'overview', l: '1-3. Personal, ID & Role' },
+                          { k: 'attendance', l: '4. Attendance' },
+                          { k: 'tasks', l: '5. Tasks & Projects' },
+                          { k: 'leaves', l: '6. Leaves & Permissions' },
+                          { k: 'activity', l: '7-8. Activity & Docs' }
+                        ].map(tab => (
+                          <button
+                            key={tab.k}
+                            type="button"
+                            onClick={() => setProfileTab(tab.k)}
+                            style={{
+                              padding: '7px 11px',
+                              border: 'none',
+                              background: 'transparent',
+                              fontSize: 12,
+                              fontWeight: profileTab === tab.k ? 700 : 500,
+                              color: profileTab === tab.k ? 'var(--blue-600)' : 'var(--text-muted)',
+                              borderBottom: profileTab === tab.k ? '2px solid var(--blue-600)' : '2px solid transparent',
+                              cursor: 'pointer'
+                            }}
+                          >
+                            {tab.l}
+                          </button>
+                        ))}
+                      </div>
+
+                      {profileTab === 'overview' && (
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 10, fontSize: 12, background: '#f8fafc', padding: 12, borderRadius: 8, border: '1px solid var(--border)' }}>
+                          <div><strong>Employee ID:</strong> <code>{mgrProfile.contactAndId?.employeeIdCode}</code></div>
+                          <div><strong>Work Email:</strong> {mgrProfile.contactAndId?.email}</div>
+                          <div><strong>Department:</strong> {mgrProfile.departmentAndDesignation?.department}</div>
+                          <div><strong>Designation:</strong> {mgrProfile.departmentAndDesignation?.designation}</div>
+                          <div><strong>Competency:</strong> {mgrProfile.personalAndProfessional?.competencyLevel}</div>
+                          <div><strong>Joined:</strong> {mgrProfile.personalAndProfessional?.joiningDate ? new Date(mgrProfile.personalAndProfessional.joiningDate).toLocaleDateString() : '—'}</div>
+                          <div><strong>Reporting Manager:</strong> {mgrProfile.personalAndProfessional?.reportingManagerName || 'Department Manager'}</div>
+                          <div><strong>Skills:</strong> {(mgrProfile.personalAndProfessional?.skills || []).join(', ') || 'General'}</div>
+                        </div>
+                      )}
+
+                      {profileTab === 'attendance' && (
+                        <div style={{ background: '#f8fafc', padding: 12, borderRadius: 8, border: '1px solid var(--border)', fontSize: 12 }}>
+                          <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', marginBottom: 10 }}>
+                            <span>Sessions: <strong>{mgrProfile.attendanceSummary?.totalSessionsRecorded ?? 0}</strong></span>
+                            <span>Working Hours: <strong>{mgrProfile.attendanceSummary?.totalWorkingHours ?? 0}h</strong></span>
+                            <span>Break Hours: <strong>{mgrProfile.attendanceSummary?.totalBreakHours ?? 0}h</strong></span>
+                            <span>Late Arrivals: <strong>{mgrProfile.attendanceSummary?.lateArrivals ?? 0}</strong></span>
+                          </div>
+                          {(mgrProfile.attendanceSummary?.recentRecords || []).slice(0, 6).map(a => (
+                            <div key={a._id} style={{ display: 'flex', justifyContent: 'space-between', padding: '5px 0', borderBottom: '1px solid #e2e8f0' }}>
+                              <span>{a.attendanceDate}</span>
+                              <span>{a.status}</span>
+                              <span>{((a.totalWorkingMinutes || 0) / 60).toFixed(1)}h</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {profileTab === 'tasks' && (
+                        <div style={{ background: '#f8fafc', padding: 12, borderRadius: 8, border: '1px solid var(--border)', fontSize: 12 }}>
+                          <div style={{ marginBottom: 8 }}>
+                            Assigned: <strong>{mgrProfile.tasksAndProjects?.totalAssigned ?? 0}</strong> · Completed: <strong>{mgrProfile.tasksAndProjects?.completedCount ?? 0}</strong> · Projects: <strong>{mgrProfile.tasksAndProjects?.projects?.length ?? 0}</strong>
+                          </div>
+                          {(mgrProfile.tasksAndProjects?.tasks || []).slice(0, 8).map(t => (
+                            <div key={t._id} style={{ display: 'flex', justifyContent: 'space-between', padding: '5px 0', borderBottom: '1px solid #e2e8f0' }}>
+                              <span>{t.title}</span>
+                              <span style={{ textTransform: 'capitalize' }}>{t.status}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {profileTab === 'leaves' && (
+                        <div style={{ background: '#f8fafc', padding: 12, borderRadius: 8, border: '1px solid var(--border)', fontSize: 12 }}>
+                          <div style={{ marginBottom: 8 }}>
+                            Leave Requests: <strong>{mgrProfile.leaveInformation?.totalRequests ?? 0}</strong> · Approved Days: <strong>{mgrProfile.leaveInformation?.approvedDays ?? 0}d</strong> · Permissions: <strong>{mgrProfile.leaveInformation?.permissions?.length ?? 0}</strong>
+                          </div>
+                          {(mgrProfile.leaveInformation?.leaves || []).slice(0, 6).map(l => (
+                            <div key={l._id} style={{ display: 'flex', justifyContent: 'space-between', padding: '5px 0', borderBottom: '1px solid #e2e8f0' }}>
+                              <span>{l.leaveType} ({new Date(l.startDate).toLocaleDateString()})</span>
+                              <strong>{l.status}</strong>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {profileTab === 'activity' && (
+                        <div style={{ background: '#f8fafc', padding: 12, borderRadius: 8, border: '1px solid var(--border)', fontSize: 12 }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                            <strong>Recent Activities &amp; Shared Documents ({mgrProfile.documents?.length ?? 0})</strong>
+                            <button
+                              type="button"
+                              className="btn-secondary"
+                              style={{ padding: '4px 10px', fontSize: 11.5 }}
+                              onClick={() => { handleCloseProfile(); navigate(`/department-timeline/${empDetail._id}`); }}
+                            >
+                              Open Workday Timeline →
+                            </button>
+                          </div>
+                          {(mgrProfile.documents || []).slice(0, 5).map(d => (
+                            <div key={d.docId} style={{ display: 'flex', justifyContent: 'space-between', padding: '4px 0', borderBottom: '1px solid #e2e8f0' }}>
+                              <span>📄 {d.title} ({d.fileName})</span>
+                              <span>{d.visibility}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {/* Metadata & Technical Identifiers */}
                   <div style={{ background: 'var(--bg-elevated)', borderRadius: 8, padding: 14, marginBottom: 20 }}>

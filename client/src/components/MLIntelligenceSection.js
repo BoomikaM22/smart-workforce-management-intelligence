@@ -126,7 +126,9 @@ const MLIntelligenceSection = ({ department = 'Engineering' }) => {
         }}>
           <div style={{ fontSize: 11, color: '#94a3b8' }}>Champion Regressor</div>
           <div style={{ fontSize: 13, fontWeight: 700, color: '#38bdf8' }}>
-            HistGradientBoosting (R²: 0.1375)
+            {metricsData?.task_duration_regression?.champion_model
+              ? `${metricsData.task_duration_regression.champion_model} (R²: ${metricsData.task_duration_regression.evaluation_metrics?.[metricsData.task_duration_regression.champion_model]?.R2_score ?? 'N/A'})`
+              : 'ML Benchmark Pending / Unavailable'}
           </div>
         </div>
       </div>
