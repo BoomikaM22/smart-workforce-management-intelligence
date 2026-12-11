@@ -51,9 +51,9 @@ async function runLeaveAccrual(options = {}) {
 
   // SAFETY GUARD: Check database name
   if (!isDryRun) {
-    if (dbName === 'emp-monitor' && process.env.PRODUCTION_ACCRUAL_CONFIRMED !== 'true') {
+    if ((dbName === 'emp-monitor' || dbName === 'emp-monitor-demo') && process.env.PRODUCTION_ACCRUAL_CONFIRMED !== 'true') {
       await connection.close();
-      const errorMsg = `CRITICAL SAFETY ABORT: Accrual execution on production database '${dbName}' prohibited without explicit PRODUCTION_ACCRUAL_CONFIRMED=true authorization.`;
+      const errorMsg = `CRITICAL SAFETY ABORT: Accrual execution on database '${dbName}' prohibited without explicit PRODUCTION_ACCRUAL_CONFIRMED=true authorization.`;
       console.error(`❌ ${errorMsg}`);
       throw new Error(errorMsg);
     }

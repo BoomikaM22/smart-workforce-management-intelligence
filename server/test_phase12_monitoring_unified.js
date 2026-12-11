@@ -330,7 +330,7 @@ async function run() {
       const alertIds = alerts.map((a) => a._id);
       await EmailDeliveryLog.deleteMany({ $or: [{ alertRef: { $in: alertIds } }, { recipientEmail: { $in: [`mgreng_${tag}@swmi.test`, `mgrsales_${tag}@swmi.test`] } }] });
       await ManagerActivityAlert.deleteMany({ employee: { $in: createdUserIds } });
-      await AuditLog.deleteMany({ actor: { $in: createdUserIds } });
+      await mongoose.connection.db.collection('auditlogs').deleteMany({ actor: { $in: createdUserIds } });
       await Employee.deleteMany({ _id: { $in: createdUserIds } });
     }
 
