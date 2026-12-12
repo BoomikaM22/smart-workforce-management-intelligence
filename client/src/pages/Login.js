@@ -91,7 +91,11 @@ const Login = ({ defaultPortal = 'all' }) => {
         navigate('/dashboard', { replace: true });
       }
     } catch (err) {
-      setError(err.response?.data?.message || 'Invalid credentials. Please check your ID/email and password.');
+      if (!err.response) {
+        setError('Unable to reach the backend API server. Verify the backend service is running and REACT_APP_API_URL is configured.');
+      } else {
+        setError(err.response?.data?.message || 'Invalid credentials. Please check your ID/email and password.');
+      }
     } finally {
       setLoading(false);
     }
